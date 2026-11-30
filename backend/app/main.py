@@ -1,0 +1,50 @@
+import asyncio
+from contextlib import asynccontextmanager
+
+from asyncpg import PostgresError
+from fastapi import FastAPI
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.core.config import Settings
+from app.core.database import Database
+from app.core.errors import AppError, register_error_handlers
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    config = settings if settings is not None else Settings()
+    database = Database(config)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            await database.engine.dispose()
+
+    app = FastAPI(title="Workforce ERP", lifespan=lifespan)
+    app.state.database = database
+    register_error_handlers(app)
+
+    @app.get("/health/live")
+    async def live() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/health/ready")
+    async def ready() -> dict[str, str]:
+        try:
+            async with asyncio.timeout(config.readiness_timeout_seconds):
+                async with database.engine.connect() as connection:
+                    await connection.execute(
+                        text("SELECT 1 FROM public.system_settings LIMIT 1")
+                    )
+        except (TimeoutError, OSError, PostgresError, SQLAlchemyError):
+            raise AppError(
+                503,
+                "DATABASE_UNAVAILABLE",
+                "The database is unavailable.",
+                retryable=True,
+            ) from None
+        return {"status": "ok"}
+
+    return app

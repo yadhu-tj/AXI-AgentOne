@@ -1,0 +1,46 @@
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, PostgresDsn, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=BACKEND_DIR / ".env", extra="ignore", hide_input_in_errors=True
+    )
+
+    app_environment: Literal["development", "test", "demo"] = "development"
+    database_url: SecretStr
+    readiness_timeout_seconds: float = Field(default=3, gt=0, le=10)
+
+    @field_validator("database_url")
+    @classmethod
+    def validate_database_url(cls, value: SecretStr) -> SecretStr:
+        validate_async_dsn(value.get_secret_value())
+        return value
+
+
+class MigrationSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=BACKEND_DIR / ".env", extra="ignore", hide_input_in_errors=True
+    )
+
+    migration_database_url: SecretStr
+
+    @field_validator("migration_database_url")
+    @classmethod
+    def validate_database_url(cls, value: SecretStr) -> SecretStr:
+        validate_async_dsn(value.get_secret_value())
+        return value
+
+
+def validate_async_dsn(value: str) -> None:
+    try:
+        url = PostgresDsn(value)
+    except ValueError:
+        raise ValueError("Expected a PostgreSQL URL using asyncpg") from None
+    if url.scheme != "postgresql+asyncpg" or not url.path or url.path == "/":
+        raise ValueError("Expected a postgresql+asyncpg URL with a database name")

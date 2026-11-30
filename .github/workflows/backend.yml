@@ -1,0 +1,54 @@
+name: Backend
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  foundation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      APP_ENVIRONMENT: test
+      POSTGRES_DB: workforce_erp_test
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+      - name: Install dependencies
+        run: python -m pip install './backend[dev]'
+      - name: Check lint and formatting
+        run: |
+          python -m ruff check backend
+          python -m ruff format --check backend
+      - name: Generate disposable database credentials
+        run: |
+          bootstrap_password=$(openssl rand -hex 24)
+          migrator_password=$(openssl rand -hex 24)
+          runtime_password=$(openssl rand -hex 24)
+          for secret in "$bootstrap_password" "$migrator_password" "$runtime_password"; do
+            echo "::add-mask::$secret"
+          done
+          {
+            echo "POSTGRES_BOOTSTRAP_PASSWORD=$bootstrap_password"
+            echo "ERP_MIGRATOR_PASSWORD=$migrator_password"
+            echo "ERP_RUNTIME_PASSWORD=$runtime_password"
+            echo "MIGRATION_DATABASE_URL=postgresql+asyncpg://erp_migrator:$migrator_password@127.0.0.1:5432/$POSTGRES_DB"
+            echo "TEST_DATABASE_URL=postgresql+asyncpg://erp_runtime:$runtime_password@127.0.0.1:5432/$POSTGRES_DB"
+          } >> "$GITHUB_ENV"
+      - name: Start and migrate PostgreSQL
+        run: |
+          docker compose up -d --wait postgres
+          python -m alembic -c backend/alembic.ini upgrade head
+          python -m alembic -c backend/alembic.ini check
+      - name: Run tests with the restricted PostgreSQL role
+        run: python -m pytest backend
+      - name: Stop PostgreSQL
+        if: always()
+        run: docker compose down
