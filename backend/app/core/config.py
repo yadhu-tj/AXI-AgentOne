@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     app_environment: Literal["development", "test", "demo"] = "development"
     database_url: SecretStr
     readiness_timeout_seconds: float = Field(default=3, gt=0, le=10)
+    auth_signing_key: SecretStr | None = Field(default=None, min_length=32)
+    auth_origin: str = "http://localhost:3000"
 
     @field_validator("database_url")
     @classmethod

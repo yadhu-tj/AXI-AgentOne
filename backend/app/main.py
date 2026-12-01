@@ -9,6 +9,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.config import Settings
 from app.core.database import Database
 from app.core.errors import AppError, register_error_handlers
+from app.modules import models  # noqa: F401
+from app.modules.identity.accounts import router as accounts_router
+from app.modules.identity.router import router as identity_router
+from app.modules.workforce.router import router as workforce_router
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -24,7 +28,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Workforce ERP", lifespan=lifespan)
     app.state.database = database
+    app.state.settings = config
     register_error_handlers(app)
+    app.include_router(identity_router)
+    app.include_router(accounts_router)
+    app.include_router(workforce_router)
 
     @app.get("/health/live")
     async def live() -> dict[str, str]:
