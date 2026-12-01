@@ -67,3 +67,44 @@ is unset.
 
 Migration 001 scopes proposal deduplication to an AXI session and client request
 UUID. Milestone 07 will define how the API accepts and reuses that UUID.
+
+## First administrator
+
+Set `AUTH_SIGNING_KEY` in `backend/.env` to a random value generated with
+`python -c "import secrets; print(secrets.token_urlsafe(48))"`. Set
+`AUTH_ORIGIN` to the browser's exact origin, including its port when applicable.
+Once the database is migrated, run this command and enter the email and password
+at the prompts.
+
+```powershell
+& $python -m app.modules.identity.bootstrap
+```
+
+Use `POST /api/auth/login` with a JSON email and password, then send the returned
+access token as a Bearer token to `GET /api/auth/me`. The browser sends the
+Secure refresh cookie to `POST /api/auth/refresh` and `POST /api/auth/logout`.
+Serve the browser and API through the same HTTPS origin. Send the configured
+Origin header on these POST requests and serialize refresh and logout requests.
+Each refresh replaces the previous token while preserving the session's original
+expiry. A stale token is rejected.
+
+## Account and workforce administration
+
+- Administrators create invited accounts under `/api/accounts` using temporary
+  passwords. An account can be linked to an existing employee profile. The
+  account must change its password before using workforce endpoints.
+- `POST /api/auth/change-password` and `POST /api/auth/logout-all` require a
+  Bearer token and revoke all sessions for that account. Password resets,
+  role changes, and account deactivation also revoke existing sessions.
+- Administrators manage departments, employee profiles, and the skill catalogue
+  under `/api/workforce`. Updates use PUT, and employee skill updates replace
+  the complete set. Employees and team leads can read their own profile and
+  skills. Project-based access will be added with project membership.
+- Deactivation preserves records. Resolve unfinished assignments, project
+  leadership, and pending leave before deactivating an employee. Deactivation
+  also disables any linked active account. Deactivate or move active employees
+  before deactivating their department.
+
+Write operations record the actor, request identifier, and relevant changes in
+the same transaction as the business update. Endpoint schemas are available
+through FastAPI's `/docs`.
