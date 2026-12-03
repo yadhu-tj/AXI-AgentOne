@@ -324,3 +324,183 @@ async def test_project_scope_lifecycle_and_task_cancellation():
                         and response.json()["status"] == status
                     )
             await transaction.rollback()
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_approved_leave_updates_weekly_capacity():
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set TEST_DATABASE_URL to run PostgreSQL integration tests")
+    app = create_app(
+        Settings(database_url=url, app_environment="test", auth_signing_key=KEY)
+    )
+    database = app.state.database
+    async with (
+        app.router.lifespan_context(app),
+        database.engine.connect() as connection,
+    ):
+        async with connection.begin() as transaction:
+            database.sessions = async_sessionmaker(
+                connection,
+                expire_on_commit=False,
+                join_transaction_mode="create_savepoint",
+            )
+            actors, _ = await seed_actors(database)
+            admin, _ = actors["admin"]
+            lead, lead_id = actors["lead"]
+            employee, employee_id = actors["employee"]
+            async with AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="https://test.example.invalid",
+            ) as client:
+                capacity = f"/api/workforce/employees/{employee_id}/capacity"
+                leave_api = "/api/leave-requests"
+                assert (
+                    await client.get(capacity, headers=lead, params={"week_of": DAY})
+                ).status_code == 404
+                project = await client.post(
+                    "/api/projects",
+                    headers=admin,
+                    json={
+                        "name": "Capacity",
+                        "lead_employee_id": str(lead_id),
+                        "start_date": str(DAY),
+                        "due_date": str(DAY),
+                    },
+                )
+                assert project.status_code == 201
+                project_id = project.json()["id"]
+                project_api = f"/api/projects/{project_id}"
+                assert (
+                    await client.put(
+                        f"{project_api}/members/{employee_id}", headers=lead
+                    )
+                ).status_code == 200
+                assert (
+                    await client.get(capacity, headers=lead, params={"week_of": DAY})
+                ).status_code == 200
+                task = await client.post(
+                    f"{project_api}/tasks",
+                    headers=lead,
+                    json={
+                        "title": "Allocation",
+                        "priority": "MEDIUM",
+                        "estimated_hours": "37.25",
+                        "due_date": "2026-12-06",
+                    },
+                )
+                assert task.status_code == 201
+                async with database.sessions.begin() as session:
+                    row = await session.get(Task, UUID(task.json()["id"]))
+                    row.assigned_employee_id = employee_id
+
+                request_body = {
+                    "leave_type": "CASUAL",
+                    "start_date": "2026-12-04",
+                    "end_date": "2026-12-07",
+                    "reason": "Private fixture reason",
+                }
+                leave = await client.post(
+                    leave_api, headers=employee, json=request_body
+                )
+                assert leave.status_code == 201
+                assert (
+                    await client.post(leave_api, headers=employee, json=request_body)
+                ).status_code == 409
+                status_api = f"{leave_api}/{leave.json()['id']}/status"
+                assert (
+                    await client.put(
+                        status_api, headers=employee, json={"status": "APPROVED"}
+                    )
+                ).status_code == 403
+                assert (await client.get(leave_api, headers=lead)).json() == []
+                assert Decimal(
+                    (
+                        await client.get(
+                            capacity,
+                            headers=employee,
+                            params={
+                                "week_of": DAY,
+                            },
+                        )
+                    ).json()["remaining_hours"]
+                ) == Decimal("2.75")
+                conflict = await client.put(
+                    status_api, headers=admin, json={"status": "APPROVED"}
+                )
+                assert conflict.status_code == 409
+                acknowledgement = conflict.json()["error"]["details"][
+                    "acknowledged_overload"
+                ]
+                assert acknowledgement[0]["week_start"] == "2026-11-30"
+                assert Decimal(acknowledgement[0]["remaining_hours"]) == Decimal(
+                    "-5.25"
+                )
+                async with database.sessions.begin() as session:
+                    assigned = await session.get(Task, UUID(task.json()["id"]))
+                    assigned.estimated_hours = Decimal("38.25")
+                stale = await client.put(
+                    status_api,
+                    headers=admin,
+                    json={
+                        "status": "APPROVED",
+                        "acknowledged_overload": acknowledgement,
+                    },
+                )
+                assert stale.status_code == 409
+                acknowledgement = stale.json()["error"]["details"][
+                    "acknowledged_overload"
+                ]
+                assert Decimal(acknowledgement[0]["remaining_hours"]) == Decimal(
+                    "-6.25"
+                )
+                approved = await client.put(
+                    status_api,
+                    headers=admin,
+                    json={
+                        "status": "APPROVED",
+                        "acknowledged_overload": acknowledgement,
+                    },
+                )
+                assert approved.status_code == 200
+                for day, remaining in (("2026-12-06", "-6.25"), ("2026-12-07", "32")):
+                    snapshot = (
+                        await client.get(
+                            capacity, headers=employee, params={"week_of": day}
+                        )
+                    ).json()
+                    assert Decimal(snapshot["approved_leave_hours"]) == Decimal(8)
+                    assert Decimal(snapshot["remaining_hours"]) == Decimal(remaining)
+                assert (
+                    await client.put(
+                        status_api, headers=employee, json={"status": "CANCELLED"}
+                    )
+                ).status_code == 403
+                cancelled = await client.put(
+                    status_api, headers=admin, json={"status": "CANCELLED"}
+                )
+                assert cancelled.status_code == 200
+                assert (
+                    Decimal(
+                        (
+                            await client.get(
+                                capacity,
+                                headers=employee,
+                                params={
+                                    "week_of": DAY,
+                                },
+                            )
+                        ).json()["approved_leave_hours"]
+                    )
+                    == 0
+                )
+                async with database.sessions() as session:
+                    audit = await session.scalar(
+                        select(AuditLog).where(
+                            AuditLog.request_id
+                            == UUID(approved.headers["X-Request-ID"])
+                        )
+                    )
+                    assert audit.new_values["acknowledged_overload"] == acknowledgement
+            await transaction.rollback()
