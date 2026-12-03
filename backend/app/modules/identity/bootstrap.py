@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from app.core.config import Settings
 from app.core.database import Database
-from app.core.unit_of_work import unit_of_work
+from app.core.unit_of_work import retry_transaction, unit_of_work
 from app.modules import models  # noqa: F401
 from app.modules.audit.models import AuditLog
 from app.modules.identity.authorization import lock_account_changes
@@ -15,6 +15,7 @@ from app.modules.identity.security import hash_password
 from app.modules.identity.service import normalize_email
 
 
+@retry_transaction
 async def bootstrap_admin(database: Database, email: str, password: str) -> bool:
     email = normalize_email(email)
     if not (

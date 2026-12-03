@@ -10,6 +10,7 @@ from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
+from app.core.unit_of_work import retry_transaction
 from app.modules.audit.service import record_change
 from app.modules.identity.accounts import Actor
 from app.modules.identity.authorization import mutation
@@ -25,7 +26,6 @@ from app.modules.tasks.assignment import (
     Candidate,
     close_assignment,
     evaluate,
-    lock_employees,
     replace_assignment,
     validate_candidate,
 )
@@ -36,6 +36,7 @@ from app.modules.tasks.lifecycle import (
     validate_task_transition,
 )
 from app.modules.tasks.models import Task, TaskRequiredSkill, task_code_sequence
+from app.modules.workforce.locking import lock_employees
 from app.modules.workforce.models import Employee, Skill
 
 router = APIRouter(prefix="/api/projects/{project_id}/tasks", tags=["tasks"])
@@ -200,6 +201,7 @@ async def get_task(
 
 
 @router.post("", status_code=201)
+@retry_transaction
 async def create_task(
     project_id: UUID, body: TaskFields, request: Request, actor: Actor
 ) -> TaskView:
@@ -240,6 +242,7 @@ async def create_task(
 
 
 @router.put("/{task_id}")
+@retry_transaction
 async def edit_task(
     project_id: UUID, task_id: UUID, body: TaskEdit, request: Request, actor: Actor
 ) -> TaskView:
@@ -352,6 +355,7 @@ async def recommend(
 
 
 @router.put("/{task_id}/assignment")
+@retry_transaction
 async def assign(
     project_id: UUID,
     task_id: UUID,
@@ -411,6 +415,7 @@ async def assign(
 
 
 @router.put("/{task_id}/status")
+@retry_transaction
 async def change_status(
     project_id: UUID,
     task_id: UUID,

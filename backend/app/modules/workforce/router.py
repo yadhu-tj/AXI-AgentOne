@@ -9,6 +9,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
+from app.core.unit_of_work import retry_transaction
 from app.modules.audit.service import record_change
 from app.modules.identity.accounts import (
     Actor,
@@ -145,6 +146,7 @@ async def list_departments(
 
 
 @router.post("/departments", status_code=201)
+@retry_transaction
 async def create_department(
     body: DepartmentFields, request: Request, actor: Actor
 ) -> DepartmentView:
@@ -166,6 +168,7 @@ async def create_department(
 
 
 @router.put("/departments/{department_id}")
+@retry_transaction
 async def edit_department(
     department_id: UUID, body: DepartmentFields, request: Request, actor: Actor
 ) -> DepartmentView:
@@ -189,6 +192,7 @@ async def edit_department(
 
 
 @router.post("/departments/{department_id}/deactivate")
+@retry_transaction
 async def deactivate_department(
     department_id: UUID, request: Request, actor: Actor
 ) -> DepartmentView:
@@ -231,6 +235,7 @@ async def list_skills(
 
 
 @router.post("/skills", status_code=201)
+@retry_transaction
 async def create_skill(body: SkillFields, request: Request, actor: Actor) -> SkillView:
     async with mutation(request, actor) as (session, _):
         row = Skill(name=body.name)
@@ -249,6 +254,7 @@ async def create_skill(body: SkillFields, request: Request, actor: Actor) -> Ski
 
 
 @router.put("/skills/{skill_id}")
+@retry_transaction
 async def rename_skill(
     skill_id: UUID, body: SkillFields, request: Request, actor: Actor
 ) -> SkillView:
@@ -301,6 +307,7 @@ async def employee_detail(
 
 
 @router.post("/employees", status_code=201)
+@retry_transaction
 async def create_employee(
     body: EmployeeCreate, request: Request, actor: Actor
 ) -> EmployeeView:
@@ -331,6 +338,7 @@ async def create_employee(
 
 
 @router.put("/employees/{employee_id}")
+@retry_transaction
 async def edit_employee(
     employee_id: UUID, body: EmployeeFields, request: Request, actor: Actor
 ) -> EmployeeView:
@@ -373,6 +381,7 @@ async def employee_skills(
 
 
 @router.put("/employees/{employee_id}/skills")
+@retry_transaction
 async def replace_employee_skills(
     employee_id: UUID, body: EmployeeSkillFields, request: Request, actor: Actor
 ) -> EmployeeSkillFields:
@@ -428,6 +437,7 @@ async def replace_employee_skills(
 
 
 @router.post("/employees/{employee_id}/deactivate")
+@retry_transaction
 async def deactivate_employee(
     employee_id: UUID, request: Request, actor: Actor
 ) -> EmployeeView:

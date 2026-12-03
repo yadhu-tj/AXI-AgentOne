@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
+from app.core.unit_of_work import retry_transaction
 from app.modules.audit.service import record_change
 from app.modules.identity.accounts import Actor
 from app.modules.identity.authorization import enforce_role, mutation
@@ -144,6 +145,7 @@ async def list_projects(
 
 
 @router.post("", status_code=201)
+@retry_transaction
 async def create_project(
     body: ProjectCreate, request: Request, actor: Actor
 ) -> ProjectView:
@@ -182,6 +184,7 @@ async def get_project(project_id: UUID, request: Request, actor: Actor) -> Proje
 
 
 @router.put("/{project_id}")
+@retry_transaction
 async def edit_project(
     project_id: UUID, body: ProjectFields, request: Request, actor: Actor
 ) -> ProjectView:
@@ -207,6 +210,7 @@ async def edit_project(
 
 
 @router.put("/{project_id}/lead")
+@retry_transaction
 async def change_lead(
     project_id: UUID, body: LeadChange, request: Request, actor: Actor
 ) -> ProjectView:
@@ -254,6 +258,7 @@ async def list_members(
 
 
 @router.put("/{project_id}/members/{employee_id}")
+@retry_transaction
 async def add_member(
     project_id: UUID, employee_id: UUID, request: Request, actor: Actor
 ) -> MemberView:
@@ -266,6 +271,7 @@ async def add_member(
 
 
 @router.delete("/{project_id}/members/{employee_id}", status_code=204)
+@retry_transaction
 async def remove_member(
     project_id: UUID, employee_id: UUID, request: Request, actor: Actor
 ) -> None:
@@ -308,6 +314,7 @@ async def remove_member(
 
 
 @router.put("/{project_id}/status")
+@retry_transaction
 async def change_status(
     project_id: UUID, body: ProjectStatusChange, request: Request, actor: Actor
 ) -> ProjectView:

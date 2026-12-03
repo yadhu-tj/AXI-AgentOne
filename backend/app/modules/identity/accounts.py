@@ -8,6 +8,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
+from app.core.unit_of_work import retry_transaction
 from app.modules.audit.service import record_change
 from app.modules.identity.authorization import enforce_role, mutation
 from app.modules.identity.models import AuthSession, User
@@ -127,6 +128,7 @@ async def list_accounts(
 
 
 @router.post("/accounts", status_code=201)
+@retry_transaction
 async def create_account(body: AccountCreate, request: Request, actor: Actor):
     enforce_role(actor, "ADMIN")
     email = normalize_email(body.email)
@@ -177,6 +179,7 @@ async def create_account(body: AccountCreate, request: Request, actor: Actor):
 
 
 @router.put("/accounts/{user_id}/role")
+@retry_transaction
 async def change_role(user_id: UUID, body: RoleChange, request: Request, actor: Actor):
     async with mutation(
         request, actor, account_guard=True, target_users=(user_id,)
@@ -192,6 +195,7 @@ async def change_role(user_id: UUID, body: RoleChange, request: Request, actor: 
 
 
 @router.post("/accounts/{user_id}/deactivate")
+@retry_transaction
 async def deactivate_account(user_id: UUID, request: Request, actor: Actor):
     async with mutation(
         request, actor, account_guard=True, target_users=(user_id,)
@@ -205,6 +209,7 @@ async def deactivate_account(user_id: UUID, request: Request, actor: Actor):
 
 
 @router.post("/accounts/{user_id}/reset-password", status_code=204)
+@retry_transaction
 async def reset_password(
     user_id: UUID, body: PasswordReset, request: Request, actor: Actor
 ) -> None:
@@ -222,6 +227,7 @@ async def reset_password(
 
 
 @router.post("/auth/logout-all", status_code=204)
+@retry_transaction
 async def logout_all(request: Request, response: Response, actor: Actor) -> None:
     async with mutation(request, actor, admin=False) as (session, user):
         await revoke_sessions(session, user.id)
@@ -230,6 +236,7 @@ async def logout_all(request: Request, response: Response, actor: Actor) -> None
 
 
 @router.post("/auth/change-password", status_code=204)
+@retry_transaction
 async def change_password(
     body: PasswordChange, request: Request, response: Response, actor: Actor
 ) -> None:

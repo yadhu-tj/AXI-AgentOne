@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import Database
-from app.core.unit_of_work import unit_of_work
+from app.core.unit_of_work import retry_transaction, unit_of_work
 from app.modules.identity.models import AuthSession, User
 from app.modules.identity.security import (
     SESSION_LIFETIME,
@@ -25,6 +25,7 @@ def normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
+@retry_transaction
 async def login(
     database: Database, email: str, password: str
 ) -> tuple[UUID, str, datetime]:
@@ -62,6 +63,7 @@ async def login(
         return user.id, secret, expiry
 
 
+@retry_transaction
 async def use_refresh(
     database: Database, token: str, *, revoke: bool = False
 ) -> tuple[UUID, str, datetime] | None:

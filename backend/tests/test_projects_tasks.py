@@ -15,6 +15,7 @@ from app.core.database import Database
 from app.main import create_app
 from app.modules.capacity.service import week_start
 from app.modules.identity.security import SESSION_LIFETIME, issue_access
+from app.modules.leave import router as leave_module
 from app.modules.models import (
     AuditLog,
     AuthSession,
@@ -26,11 +27,13 @@ from app.modules.models import (
     Skill,
     Task,
     TaskAssignmentHistory,
+    TaskRequiredSkill,
     TimeLog,
     User,
 )
 from app.modules.projects import router as projects
 from app.modules.tasks import router as tasks_module
+from app.modules.time_tracking import router as time_module
 from app.modules.time_tracking.router import IST
 
 KEY = "x" * 48
@@ -528,20 +531,56 @@ async def test_concurrent_assignment_override_and_time_logs():
                     json={**edit, "override_reason": "Training"},
                 )
             ).status_code == 200
-            override = await client.put(
-                f"{paths[loser]}/assignment",
-                headers=admin,
-                json={**body, "override_reason": "Approved urgent cover"},
+            original_replace = tasks_module.replace_assignment
+            aborts = iter(
+                (
+                    "DO $$ BEGIN RAISE EXCEPTION 'fixture abort' USING ERRCODE = '40001'; END $$",
+                    "DO $$ BEGIN RAISE EXCEPTION 'fixture abort' USING ERRCODE = '40P01'; END $$",
+                )
             )
+            attempts = 0
+
+            async def abort_first_attempts(session, *args):
+                nonlocal attempts
+                attempts += 1
+                await original_replace(session, *args)
+                await session.flush()
+                abort = next(aborts, None)
+                if abort is not None:
+                    await session.execute(text(abort))
+
+            with patch.object(tasks_module, "replace_assignment", abort_first_attempts):
+                override = await client.put(
+                    f"{paths[loser]}/assignment",
+                    headers=admin,
+                    json={**body, "override_reason": "Approved urgent cover"},
+                )
             assert override.status_code == 200
+            assert attempts == 3
             hours = {"work_date": str(today), "hours": "13"}
-            entry = await client.post(
-                f"{paths[winner]}/time-logs", headers=employee, json=hours
-            )
-            assert entry.status_code == 201
-            capped = await client.post(
-                f"{paths[loser]}/time-logs", headers=employee, json=hours
-            )
+            barrier = asyncio.Barrier(2)
+            with patch.object(time_module, "lock_employees", simultaneous_lock):
+                time_results = await asyncio.wait_for(
+                    asyncio.gather(
+                        client.post(
+                            f"{paths[winner]}/time-logs", headers=employee, json=hours
+                        ),
+                        client.post(
+                            f"{paths[loser]}/time-logs",
+                            headers=admin,
+                            json={
+                                **hours,
+                                **body,
+                                "correction_reason": "Submitted timesheet",
+                            },
+                        ),
+                    ),
+                    timeout=15,
+                )
+            assert sorted(result.status_code for result in time_results) == [201, 409]
+            log_index = 0 if time_results[0].status_code == 201 else 1
+            log_path = paths[(winner, loser)[log_index]]
+            entry, capped = time_results[log_index], time_results[1 - log_index]
             assert capped.status_code == 409
             assert capped.json()["error"]["code"] == "DAILY_HOURS_EXCEEDED"
             future = await client.post(
@@ -558,14 +597,14 @@ async def test_concurrent_assignment_override_and_time_logs():
             assert Decimal(logs.json()["total_hours"]) == 13
             assert logs.json()["entries"][0]["id"] == entry.json()["id"]
             page = await client.get(
-                f"{paths[winner]}/time-logs", headers=lead, params={"offset": 1}
+                f"{log_path}/time-logs", headers=lead, params={"offset": 1}
             )
             assert (
                 page.json()["entries"] == []
                 and Decimal(page.json()["total_hours"]) == 13
             )
             corrected = await client.put(
-                f"{paths[winner]}/time-logs/{entry.json()['id']}",
+                f"{log_path}/time-logs/{entry.json()['id']}",
                 headers=lead,
                 json={
                     **hours,
@@ -587,6 +626,65 @@ async def test_concurrent_assignment_override_and_time_logs():
                     )
                 )
                 assert audit.new_values["override"]["reason"] == "Approved urgent cover"
+                assert (
+                    len(
+                        list(
+                            await session.scalars(
+                                select(TaskAssignmentHistory.id).where(
+                                    TaskAssignmentHistory.task_id == task_ids[loser]
+                                )
+                            )
+                        )
+                    )
+                    == 1
+                )
+
+            next_monday = week_start(today) + timedelta(days=7)
+            async with database.sessions.begin() as session:
+                task = await session.get(Task, task_ids[winner])
+                task.due_date = next_monday
+                task.estimated_hours = Decimal(37)
+                await session.execute(
+                    delete(TaskRequiredSkill).where(
+                        TaskRequiredSkill.task_id == task.id
+                    )
+                )
+            leave = await client.post(
+                "/api/leave-requests",
+                headers=employee,
+                json={
+                    "leave_type": "CASUAL",
+                    "start_date": str(next_monday),
+                    "end_date": str(next_monday),
+                },
+            )
+            assert leave.status_code == 201
+            barrier = asyncio.Barrier(2)
+            with (
+                patch.object(tasks_module, "lock_employees", simultaneous_lock),
+                patch.object(leave_module, "lock_employees", simultaneous_lock),
+            ):
+                assigned, approved = await asyncio.wait_for(
+                    asyncio.gather(
+                        client.put(
+                            f"{paths[winner]}/assignment", headers=lead, json=body
+                        ),
+                        client.put(
+                            f"/api/leave-requests/{leave.json()['id']}/status",
+                            headers=admin,
+                            json={"status": "APPROVED"},
+                        ),
+                    ),
+                    timeout=15,
+                )
+            assert sorted((assigned.status_code, approved.status_code)) == [200, 409]
+            conflict = approved if assigned.status_code == 200 else assigned
+            expected = (
+                "LEAVE_OVERLOAD_CONFIRMATION_REQUIRED"
+                if assigned.status_code == 200
+                else "EMPLOYEE_INELIGIBLE"
+            )
+            assert conflict.json()["error"]["code"] == expected
     finally:
         await database.engine.dispose()
         try:
@@ -595,6 +693,7 @@ async def test_concurrent_assignment_override_and_time_logs():
                     (AuditLog, AuditLog.actor_user_id, user_ids),
                     (TimeLog, TimeLog.task_id, task_ids),
                     (TaskAssignmentHistory, TaskAssignmentHistory.task_id, task_ids),
+                    (LeaveRequest, LeaveRequest.employee_id, employee_ids),
                     (Task, Task.id, task_ids),
                     (ProjectMember, ProjectMember.project_id, project_ids),
                     (Project, Project.id, project_ids),

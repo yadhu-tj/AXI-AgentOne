@@ -11,15 +11,16 @@ from sqlalchemy.orm import aliased
 
 from app.core.calendar import IST
 from app.core.errors import AppError
+from app.core.unit_of_work import retry_transaction
 from app.modules.audit.service import record_change
 from app.modules.identity.accounts import Actor
 from app.modules.identity.authorization import enforce_role, mutation
 from app.modules.projects.access import locked_project, manages_project, visible_project
-from app.modules.tasks.assignment import lock_employees
 from app.modules.tasks.lifecycle import TERMINAL_TASKS
 from app.modules.tasks.models import Task, TaskAssignmentHistory
 from app.modules.tasks.router import OverrideReason, locked_task
 from app.modules.time_tracking.models import TimeLog
+from app.modules.workforce.locking import lock_employees
 
 router = APIRouter(prefix="/api", tags=["time logs"])
 TASK_LOGS = "/projects/{project_id}/tasks/{task_id}/time-logs"
@@ -232,6 +233,7 @@ def check_time_write(
 
 
 @router.post(TASK_LOGS, status_code=201)
+@retry_transaction
 async def create_log(
     project_id: UUID, task_id: UUID, body: TimeCreate, request: Request, actor: Actor
 ) -> TimeView:
@@ -256,6 +258,7 @@ async def create_log(
 
 
 @router.put(TASK_LOGS + "/{log_id}")
+@retry_transaction
 async def edit_log(
     project_id: UUID,
     task_id: UUID,

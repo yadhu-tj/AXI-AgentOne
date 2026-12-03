@@ -134,18 +134,6 @@ def validate_candidate(candidate: Candidate, override_reason: str | None) -> Non
         )
 
 
-async def lock_employees(session: AsyncSession, ids: set[UUID]) -> dict[UUID, Employee]:
-    if not ids:
-        return {}
-    employees = await session.scalars(
-        select(Employee)
-        .where(Employee.id.in_(ids))
-        .order_by(Employee.id)
-        .with_for_update()
-    )
-    return {employee.id: employee for employee in employees}
-
-
 async def close_assignment(session: AsyncSession, task: Task, now: datetime) -> None:
     history = await session.scalar(
         select(TaskAssignmentHistory)
