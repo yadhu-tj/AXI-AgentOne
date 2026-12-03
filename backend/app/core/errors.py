@@ -8,13 +8,20 @@ from starlette.exceptions import HTTPException
 
 class AppError(Exception):
     def __init__(
-        self, status_code: int, code: str, message: str, *, retryable: bool = False
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        *,
+        retryable: bool = False,
+        details: dict | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
         self.retryable = retryable
+        self.details = details
 
 
 def register_error_handlers(app: FastAPI) -> None:
@@ -35,6 +42,7 @@ def register_error_handlers(app: FastAPI) -> None:
                     "message": error.message,
                     "retryable": error.retryable,
                     "request_id": request_id,
+                    **({"details": error.details} if error.details is not None else {}),
                 }
             },
             headers={**(headers or {}), "X-Request-ID": request_id},

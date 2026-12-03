@@ -10,10 +10,13 @@ from app.core.config import Settings
 from app.core.database import Database
 from app.core.errors import AppError, register_error_handlers
 from app.modules import models  # noqa: F401
+from app.modules.capacity.router import router as capacity_router
 from app.modules.identity.accounts import router as accounts_router
 from app.modules.identity.router import router as identity_router
+from app.modules.leave.router import router as leave_router
 from app.modules.projects.router import router as projects_router
 from app.modules.tasks.router import router as tasks_router
+from app.modules.time_tracking.router import router as time_router
 from app.modules.workforce.router import router as workforce_router
 
 
@@ -37,6 +40,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(workforce_router)
     app.include_router(projects_router)
     app.include_router(tasks_router)
+    app.include_router(leave_router)
+    app.include_router(capacity_router)
+    app.include_router(time_router)
 
     @app.get("/health/live")
     async def live() -> dict[str, str]:

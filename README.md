@@ -125,5 +125,35 @@ preserves completed tasks.
 Create tasks under `/api/projects/{project_id}/tasks` while the project is
 planned or active. Assignees can start their tasks and submit them for review.
 An administrator or the project's lead can approve completion, return a task
-from review, or cancel an unfinished task. Assignment and revalidation of
-capacity-sensitive edits to assigned tasks are part of Milestone 04.
+from review, or cancel an unfinished task.
+
+Managers can get recommendations and update assignments under each task's
+`/recommendations` and `/assignment` endpoints. Assignment requires an active
+project and an active member. Missing skills and insufficient capacity require
+an explicit `override_reason`, which is recorded in the audit trail. Changes
+to an assigned task's estimate, deadline, or skills recheck eligibility.
+Reassignment and unassignment close the old assignment and reset the task to
+`TO_DO`.
+
+## Time logs
+
+Assignees record actual hours under each task's `/time-logs` endpoint and can
+review their history at `GET /api/time-logs`. Work dates use Asia/Kolkata and
+must overlap an assignment. The API enforces the 24-hour daily cap across
+tasks. Administrators and project leads must give a correction reason when
+editing another employee's log or correcting work on a closed task. Actual
+hours are separate from weekly estimated allocation.
+
+## Leave and weekly capacity
+
+Employees submit leave under `/api/leave-requests` and can cancel their own
+pending requests. Administrators approve or reject requests and can cancel
+approved leave. If approval would create or worsen an overload, the API returns
+`409` with `error.details.acknowledged_overload`. Resubmit that list after
+review. Approval recalculates the impact before saving.
+
+Use `GET /api/workforce/employees/{employee_id}/capacity?week_of=YYYY-MM-DD`
+for the ISO week containing the supplied business date. The response includes
+contractual hours, approved weekday leave, buffer, and estimated task allocation.
+Administrators can view any employee's capacity. Team leads can also view capacity
+for active members of projects they lead.
