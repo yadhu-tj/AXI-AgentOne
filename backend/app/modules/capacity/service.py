@@ -21,12 +21,19 @@ def week_end(monday: date) -> date:
 
 
 def leave_hours(employee: Employee, leave: LeaveRequest, monday: date) -> Decimal:
-    first = max(leave.start_date, monday).toordinal()
-    last = min(leave.end_date, week_end(monday)).toordinal()
-    weekdays = sum(
-        date.fromordinal(day).weekday() < 5 for day in range(first, last + 1)
+    weekdays = weekdays_between(
+        max(leave.start_date, monday), min(leave.end_date, week_end(monday))
     )
     return employee.weekly_capacity_hours / 5 * weekdays * leave.day_fraction
+
+
+def weekdays_between(first: date, last: date) -> int:
+    if last < first:
+        return 0
+    full_weeks, extra_days = divmod((last - first).days + 1, 7)
+    return full_weeks * 5 + sum(
+        (first.weekday() + offset) % 7 < 5 for offset in range(extra_days)
+    )
 
 
 @dataclass(frozen=True)
@@ -92,3 +99,12 @@ def calculate_week(
         employee.weekly_buffer_hours,
         allocated,
     )
+
+
+async def load_weekly_capacity(
+    session: AsyncSession, employee: Employee, monday: date
+) -> WeeklyCapacity:
+    sunday = week_end(monday)
+    allocations = await estimated_hours_by_week(session, employee, monday, sunday)
+    leaves = await approved_leave(session, employee, monday, sunday)
+    return calculate_week(employee, monday, leaves, allocations.get(monday, ZERO))

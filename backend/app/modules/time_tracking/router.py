@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
@@ -9,6 +9,7 @@ from sqlalchemy import Date, DateTime, cast, func, literal, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.core.calendar import IST
 from app.core.errors import AppError
 from app.modules.audit.service import record_change
 from app.modules.identity.accounts import Actor
@@ -22,7 +23,6 @@ from app.modules.time_tracking.models import TimeLog
 
 router = APIRouter(prefix="/api", tags=["time logs"])
 TASK_LOGS = "/projects/{project_id}/tasks/{task_id}/time-logs"
-IST = timezone(timedelta(hours=5, minutes=30), "Asia/Kolkata")
 
 
 class TimeFields(BaseModel):
