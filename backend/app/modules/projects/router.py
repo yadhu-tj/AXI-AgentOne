@@ -19,6 +19,7 @@ from app.modules.projects.access import (
     visible_project,
 )
 from app.modules.projects.models import Project, ProjectMember, project_code_sequence
+from app.modules.tasks.assignment import close_assignment
 from app.modules.tasks.lifecycle import TERMINAL_TASKS, lock_assignees, set_task_status
 from app.modules.tasks.models import Task
 from app.modules.workforce.models import Employee
@@ -338,7 +339,9 @@ async def change_status(
                     )
                 )
                 await lock_assignees(session, tasks)
+                now = datetime.now(UTC)
                 for task in tasks:
+                    await close_assignment(session, task, now)
                     set_task_status(
                         session,
                         actor,

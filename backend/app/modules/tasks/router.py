@@ -1,5 +1,5 @@
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
@@ -20,7 +20,15 @@ from app.modules.projects.access import (
     require_manager,
     visible_project,
 )
-from app.modules.projects.models import Project
+from app.modules.projects.models import Project, ProjectMember
+from app.modules.tasks.assignment import (
+    Candidate,
+    close_assignment,
+    evaluate,
+    lock_employees,
+    replace_assignment,
+    validate_candidate,
+)
 from app.modules.tasks.lifecycle import (
     TERMINAL_TASKS,
     lock_assignees,
@@ -28,7 +36,7 @@ from app.modules.tasks.lifecycle import (
     validate_task_transition,
 )
 from app.modules.tasks.models import Task, TaskRequiredSkill, task_code_sequence
-from app.modules.workforce.models import Skill
+from app.modules.workforce.models import Employee, Skill
 
 router = APIRouter(prefix="/api/projects/{project_id}/tasks", tags=["tasks"])
 TaskStatus = Literal["TO_DO", "IN_PROGRESS", "IN_REVIEW", "DONE", "CANCELLED"]
@@ -59,6 +67,21 @@ class TaskView(TaskFields):
 
 class TaskStatusChange(BaseModel):
     status: TaskStatus
+
+
+OverrideReason = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
+]
+
+
+class TaskEdit(TaskFields):
+    override_reason: OverrideReason | None = None
+
+
+class AssignmentChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    employee_id: UUID | None
+    override_reason: OverrideReason | None = None
 
 
 def task_view(task: Task, skill_ids: list[UUID]) -> TaskView:
@@ -218,7 +241,7 @@ async def create_task(
 
 @router.put("/{task_id}")
 async def edit_task(
-    project_id: UUID, task_id: UUID, body: TaskFields, request: Request, actor: Actor
+    project_id: UUID, task_id: UUID, body: TaskEdit, request: Request, actor: Actor
 ) -> TaskView:
     async with mutation(request, actor, admin=False) as (session, user):
         project, employee_id = await locked_project(session, project_id, user)
@@ -229,16 +252,27 @@ async def edit_task(
         current_skills = (await skills_for_tasks(session, [task]))[task.id]
         wanted = sorted(set(body.required_skill_ids))
         before = task_view(task, current_skills)
+        override = None
         if task.assigned_employee_id is not None and (
             current_skills != wanted
             or task.due_date != body.due_date
             or task.estimated_hours != body.estimated_hours
         ):
-            raise AppError(
-                409,
-                "ASSIGNMENT_REVALIDATION_REQUIRED",
-                "These changes require revalidating the current assignment.",
+            employees = await lock_employees(session, {task.assigned_employee_id})
+            (candidate,) = await evaluate(
+                session,
+                list(employees.values()),
+                task,
+                body.due_date,
+                body.estimated_hours,
+                set(wanted),
             )
+            validate_candidate(candidate, body.override_reason)
+            if candidate.reasons:
+                override = {
+                    "reason": body.override_reason,
+                    "violations": candidate.reasons,
+                }
         if current_skills != wanted:
             await require_skills(session, wanted)
             removed = set(current_skills) - set(wanted)
@@ -253,7 +287,9 @@ async def edit_task(
                 TaskRequiredSkill(task_id=task.id, skill_id=skill_id)
                 for skill_id in sorted(set(wanted) - set(current_skills))
             )
-        for field, value in body.model_dump(exclude={"required_skill_ids"}).items():
+        for field, value in body.model_dump(
+            exclude={"required_skill_ids", "override_reason"}
+        ).items():
             setattr(task, field, value)
         result = task_view(task, wanted)
         if before != result:
@@ -264,9 +300,114 @@ async def edit_task(
                 task,
                 "TASK_UPDATED",
                 before.model_dump(mode="json"),
-                result.model_dump(mode="json"),
+                {
+                    **result.model_dump(mode="json"),
+                    **({"override": override} if override else {}),
+                },
             )
         return result
+
+
+@router.get("/{task_id}/recommendations")
+async def recommend(
+    project_id: UUID, task_id: UUID, request: Request, actor: Actor
+) -> list[Candidate]:
+    async with request.app.state.database.sessions() as session:
+        project = await visible_project(session, project_id, actor)
+        if not manages_project(actor.role, actor.employee_id, project):
+            raise AppError(403, "FORBIDDEN", "This operation is forbidden.")
+        task = await session.scalar(
+            select(Task).where(Task.project_id == project_id, Task.id == task_id)
+        )
+        if task is None:
+            raise AppError(404, "TASK_NOT_FOUND", "Task not found.")
+        if project.status != "ACTIVE" or task.status in TERMINAL_TASKS:
+            raise AppError(
+                409, "TASK_NOT_ASSIGNABLE", "This task is unavailable for assignment."
+            )
+        query = select(Employee)
+        if actor.role != "ADMIN":
+            query = query.join(
+                ProjectMember, ProjectMember.employee_id == Employee.id
+            ).where(
+                ProjectMember.project_id == project_id,
+                ProjectMember.is_active.is_(True),
+            )
+        employees = list(await session.scalars(query))
+        skills = (await skills_for_tasks(session, [task]))[task.id]
+        candidates = await evaluate(
+            session, employees, task, task.due_date, task.estimated_hours, set(skills)
+        )
+        return sorted(
+            candidates,
+            key=lambda item: (
+                bool(set(item.reasons) - {"PROJECT_MEMBERSHIP_REQUIRED"}),
+                not item.project_member,
+                item.projected_utilization is None,
+                item.projected_utilization or Decimal(0),
+                -item.remaining_hours,
+                item.employee_code,
+            ),
+        )
+
+
+@router.put("/{task_id}/assignment")
+async def assign(
+    project_id: UUID,
+    task_id: UUID,
+    body: AssignmentChange,
+    request: Request,
+    actor: Actor,
+) -> TaskView:
+    async with mutation(request, actor, admin=False) as (session, user):
+        project, manager_id = await locked_project(session, project_id, user)
+        require_manager(user, manager_id, project)
+        task = await locked_task(session, project_id, task_id)
+        if task.status in TERMINAL_TASKS or (
+            body.employee_id is not None and project.status != "ACTIVE"
+        ):
+            raise AppError(
+                409, "TASK_NOT_ASSIGNABLE", "This task is unavailable for assignment."
+            )
+        previous = task.assigned_employee_id
+        skills = (await skills_for_tasks(session, [task]))[task.id]
+        if previous == body.employee_id:
+            return task_view(task, skills)
+        employees = await lock_employees(
+            session,
+            {value for value in (previous, body.employee_id) if value is not None},
+        )
+        after = {
+            "employee_id": str(body.employee_id) if body.employee_id else None,
+            "status": "TO_DO",
+        }
+        if body.employee_id is not None:
+            employee = employees.get(body.employee_id)
+            if employee is None:
+                raise AppError(404, "EMPLOYEE_NOT_FOUND", "Employee not found.")
+            (candidate,) = await evaluate(
+                session,
+                [employee],
+                task,
+                task.due_date,
+                task.estimated_hours,
+                set(skills),
+            )
+            validate_candidate(candidate, body.override_reason)
+            if candidate.reasons:
+                after["override"] = {
+                    "reason": body.override_reason,
+                    "violations": candidate.reasons,
+                }
+        before = {
+            "employee_id": str(previous) if previous else None,
+            "status": task.status,
+        }
+        await replace_assignment(session, task, body.employee_id, user.id)
+        audit_task(
+            session, request, actor, task, "TASK_ASSIGNMENT_CHANGED", before, after
+        )
+        return task_view(task, skills)
 
 
 @router.put("/{task_id}/status")
@@ -288,6 +429,7 @@ async def change_status(
         )
         if body.status == "CANCELLED":
             await lock_assignees(session, [task])
+            await close_assignment(session, task, datetime.now(UTC))
         set_task_status(
             session, actor, UUID(request.state.request_id), task, body.status
         )
