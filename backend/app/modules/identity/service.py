@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import Database
-from app.core.unit_of_work import unit_of_work
+from app.core.unit_of_work import retry_transaction, unit_of_work
 from app.modules.identity.models import AuthSession, User
 from app.modules.identity.security import (
     SESSION_LIFETIME,
@@ -25,6 +25,7 @@ def normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
+@retry_transaction
 async def login(
     database: Database, email: str, password: str
 ) -> tuple[UUID, str, datetime]:
@@ -62,6 +63,7 @@ async def login(
         return user.id, secret, expiry
 
 
+@retry_transaction
 async def use_refresh(
     database: Database, token: str, *, revoke: bool = False
 ) -> tuple[UUID, str, datetime] | None:
@@ -85,6 +87,20 @@ async def use_refresh(
         auth_session.refresh_token_hash = token_hash(replacement)
         auth_session.last_used_at = now
         return user.id, replacement, auth_session.expires_at
+
+
+@retry_transaction
+async def revoke_access_session(
+    database: Database, key: str, token: str, expected_session_id: UUID | None
+) -> None:
+    user_id, session_id = access_identity(key, token)
+    if expected_session_id is not None and session_id != expected_session_id:
+        raise unauthorized()
+    async with unit_of_work(database.sessions) as session:
+        _, auth_session = await load_active_session(
+            session, user_id, session_id, lock=True
+        )
+        auth_session.revoked_at = datetime.now(UTC)
 
 
 async def load_active_session(

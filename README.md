@@ -84,9 +84,10 @@ Use `POST /api/auth/login` with a JSON email and password, then send the returne
 access token as a Bearer token to `GET /api/auth/me`. The browser sends the
 Secure refresh cookie to `POST /api/auth/refresh` and `POST /api/auth/logout`.
 Serve the browser and API through the same HTTPS origin. Send the configured
-Origin header on these POST requests and serialize refresh and logout requests.
+Origin header on these POST requests. Send the current Bearer token on logout
+so it can revoke the same session if a refresh has just rotated the cookie.
 Each refresh replaces the previous token while preserving the session's original
-expiry. A stale token is rejected.
+expiry. A stale cookie by itself returns HTTP 401 on logout.
 
 ## Account and workforce administration
 
@@ -157,3 +158,24 @@ for the ISO week containing the supplied business date. The response includes
 contractual hours, approved weekday leave, buffer, and estimated task allocation.
 Administrators can view any employee's capacity. Team leads can also view capacity
 for active members of projects they lead.
+
+## Reports
+
+The read-only reporting APIs are under `/api/reports`.
+
+| Endpoint | Period and contents |
+|---|---|
+| `GET /organization` | Current employee, department, skill, project, and task totals for administrators |
+| `GET /projects/{project_id}` | Status counts, overdue tasks, completion ratios, and logged hours across visible records |
+| `GET /workload/{employee_id}?week_of=YYYY-MM-DD` | Weekly capacity, utilization, and actual hours across projects |
+| `GET /tasks` | Tasks due in the period, with totals and paginated records |
+| `GET /leave` | Overlapping requests and weekday fractions by status for administrators or the requesting employee |
+| `GET /time` | Actual hours by work date, estimated hours by task due date, and the difference for the period |
+
+Task, leave, and time reports take inclusive `start_date` and `end_date`
+parameters. Task and time reports accept an optional `project_id`. Totals
+cover the full authorized period when detail rows are paginated.
+Completion ratios exclude cancelled tasks. Ratios with a zero denominator
+return `null`. Historical workload uses current contractual hours and buffer.
+Time variance compares hours logged in the period with estimates due in that
+same period.

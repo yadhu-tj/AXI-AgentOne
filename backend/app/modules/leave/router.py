@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
+from app.core.unit_of_work import retry_transaction
 from app.modules.audit.service import record_change
 from app.modules.capacity.service import (
     approved_leave,
@@ -23,6 +24,7 @@ from app.modules.capacity.service import (
 from app.modules.identity.accounts import Actor
 from app.modules.identity.authorization import enforce_role, mutation
 from app.modules.leave.models import LeaveRequest
+from app.modules.workforce.locking import lock_employees
 from app.modules.workforce.models import Employee
 
 router = APIRouter(prefix="/api/leave-requests", tags=["leave"])
@@ -130,6 +132,7 @@ async def list_leave(
 
 
 @router.post("", status_code=201)
+@retry_transaction
 async def request_leave(body: LeaveFields, request: Request, actor: Actor) -> LeaveView:
     async with mutation(request, actor, admin=False) as (session, user):
         if user.must_change_password:
@@ -178,6 +181,7 @@ async def request_leave(body: LeaveFields, request: Request, actor: Actor) -> Le
 
 
 @router.put("/{leave_id}/status")
+@retry_transaction
 async def decide_leave(
     leave_id: UUID, body: LeaveDecision, request: Request, actor: Actor
 ) -> LeaveView:
@@ -187,11 +191,10 @@ async def decide_leave(
         employee_id = await session.scalar(
             select(LeaveRequest.employee_id).where(LeaveRequest.id == leave_id)
         )
-        employee = (
-            await session.get(Employee, employee_id, with_for_update=True)
-            if employee_id
-            else None
+        employees = await lock_employees(
+            session, {employee_id} if employee_id else set()
         )
+        employee = employees.get(employee_id)
         if employee is None or (user.role != "ADMIN" and employee.user_id != user.id):
             raise AppError(404, "LEAVE_NOT_FOUND", "Leave request not found.")
         leave = await session.get(LeaveRequest, leave_id, with_for_update=True)
