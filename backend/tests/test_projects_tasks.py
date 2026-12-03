@@ -7,18 +7,20 @@ from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.config import Settings
 from app.core.database import Database
 from app.main import create_app
+from app.modules.capacity.service import week_start
 from app.modules.identity.security import SESSION_LIFETIME, issue_access
 from app.modules.models import (
     AuditLog,
     AuthSession,
     Department,
     Employee,
+    LeaveRequest,
     Project,
     ProjectMember,
     Skill,
@@ -84,6 +86,261 @@ async def seed_actors(database):
             token = issue_access(KEY, user.id, auth_session.id, now)
             actors[name] = ({"Authorization": f"Bearer {token}"}, employee_id)
         return actors, skill.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_reports_totals_periods_and_role_boundaries():
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set TEST_DATABASE_URL to run PostgreSQL integration tests")
+    app = create_app(
+        Settings(database_url=url, app_environment="test", auth_signing_key=KEY)
+    )
+    database = app.state.database
+    monday = week_start(datetime.now(IST).date()) - timedelta(days=7)
+    tuesday = monday + timedelta(days=1)
+    period = {"start_date": monday.isoformat(), "end_date": tuesday.isoformat()}
+    async with database.reporting_sessions.begin() as session:
+        assert (
+            await session.scalar(text("SHOW transaction_isolation"))
+            == "repeatable read"
+        )
+
+    async with (
+        app.router.lifespan_context(app),
+        database.engine.connect() as connection,
+    ):
+        async with connection.begin() as transaction:
+            database.sessions = database.reporting_sessions = async_sessionmaker(
+                connection,
+                expire_on_commit=False,
+                join_transaction_mode="create_savepoint",
+            )
+            actors, _ = await seed_actors(database)
+            admin, _ = actors["admin"]
+            lead, lead_id = actors["lead"]
+            other, other_id = actors["other_lead"]
+            employee, employee_id = actors["employee"]
+            assert lead_id and other_id and employee_id
+            async with database.sessions.begin() as session:
+                admin_id = await session.scalar(
+                    select(User.id).where(User.role == "ADMIN")
+                )
+                assert admin_id is not None
+                owned = Project(
+                    id=uuid4(),
+                    project_code="REPORT-1",
+                    name="Led project",
+                    status="ACTIVE",
+                    lead_employee_id=lead_id,
+                    start_date=monday,
+                    due_date=tuesday,
+                    created_by=admin_id,
+                )
+                private = Project(
+                    id=uuid4(),
+                    project_code="REPORT-2",
+                    name="Private project",
+                    status="ACTIVE",
+                    lead_employee_id=other_id,
+                    start_date=monday,
+                    due_date=tuesday,
+                    created_by=admin_id,
+                )
+                empty = Project(
+                    id=uuid4(),
+                    project_code="REPORT-3",
+                    name="Empty project",
+                    status="PLANNED",
+                    lead_employee_id=lead_id,
+                    start_date=monday,
+                    due_date=tuesday,
+                    created_by=admin_id,
+                )
+                session.add_all([owned, private, empty])
+                await session.flush()
+                now = datetime.now(UTC)
+                session.add_all(
+                    ProjectMember(
+                        project_id=project_id,
+                        employee_id=member_id,
+                        added_by=admin_id,
+                        is_active=True,
+                        joined_at=now,
+                    )
+                    for project_id, member_id in (
+                        (owned.id, lead_id),
+                        (owned.id, employee_id),
+                        (private.id, other_id),
+                        (private.id, employee_id),
+                        (empty.id, lead_id),
+                    )
+                )
+                tasks = [
+                    Task(
+                        id=uuid4(),
+                        project_id=project_id,
+                        assigned_employee_id=worker,
+                        title=f"Task {index}",
+                        task_code=f"REPORT-{index}",
+                        status=status,
+                        priority="HIGH",
+                        due_date=tuesday,
+                        estimated_hours=Decimal(hours),
+                        completed_at=now if status == "DONE" else None,
+                        created_by=admin_id,
+                    )
+                    for index, (project_id, worker, status, hours) in enumerate(
+                        (
+                            (owned.id, employee_id, "DONE", 6),
+                            (owned.id, lead_id, "TO_DO", 18),
+                            (owned.id, employee_id, "CANCELLED", 80),
+                            (private.id, employee_id, "TO_DO", 8),
+                        )
+                    )
+                ]
+                session.add_all(tasks)
+                await session.flush()
+                session.add_all(
+                    [
+                        TimeLog(
+                            task_id=tasks[0].id,
+                            employee_id=employee_id,
+                            work_date=monday,
+                            hours=Decimal(4),
+                        ),
+                        TimeLog(
+                            task_id=tasks[0].id,
+                            employee_id=lead_id,
+                            work_date=monday,
+                            hours=Decimal(2),
+                        ),
+                        TimeLog(
+                            task_id=tasks[3].id,
+                            employee_id=employee_id,
+                            work_date=tuesday,
+                            hours=Decimal(3),
+                        ),
+                        TimeLog(
+                            task_id=tasks[3].id,
+                            employee_id=employee_id,
+                            work_date=tuesday + timedelta(days=1),
+                            hours=Decimal(1),
+                        ),
+                        LeaveRequest(
+                            employee_id=employee_id,
+                            leave_type="SICK",
+                            status="APPROVED",
+                            start_date=monday - timedelta(days=3),
+                            end_date=monday,
+                            day_fraction=Decimal(1),
+                        ),
+                        LeaveRequest(
+                            employee_id=other_id,
+                            leave_type="CASUAL",
+                            status="PENDING",
+                            start_date=tuesday,
+                            end_date=tuesday,
+                            day_fraction=Decimal("0.5"),
+                        ),
+                    ]
+                )
+                inactive_capacity = await session.get(Employee, other_id)
+                inactive_capacity.weekly_buffer_hours = Decimal(40)
+
+            async with AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="https://test.example.invalid",
+            ) as client:
+
+                async def report(path, headers, **params):
+                    response = await client.get(
+                        f"/api/reports/{path}", headers=headers, params=params
+                    )
+                    assert response.status_code == 200, response.text
+                    return response.json()
+
+                project = await report(f"projects/{owned.id}", lead)
+                assert project["totals"]["overdue_count"] == 1
+                assert Decimal(project["totals"]["completion_ratio"]) == Decimal("0.5")
+                assert Decimal(project["totals"]["effort_completion_ratio"]) == Decimal(
+                    "0.25"
+                )
+                assert Decimal(project["actual_hours"]) == 6
+                own_project = await report(f"projects/{owned.id}", employee)
+                assert Decimal(own_project["totals"]["estimated_hours"]) == 6
+                assert Decimal(own_project["actual_hours"]) == 4
+                assert (
+                    await client.get(
+                        f"/api/reports/projects/{private.id}", headers=lead
+                    )
+                ).status_code == 404
+                assert (await report(f"projects/{empty.id}", admin))["totals"][
+                    "completion_ratio"
+                ] is None
+
+                workload = await report(
+                    f"workload/{employee_id}", lead, week_of=tuesday
+                )
+                assert Decimal(workload["capacity"]["allocated_hours"]) == 14
+                assert Decimal(workload["capacity"]["assignable_hours"]) == 32
+                assert Decimal(workload["utilization"]) == Decimal(14) / 32
+                assert Decimal(workload["actual_hours"]) == 8
+                assert (await report(f"workload/{other_id}", other, week_of=tuesday))[
+                    "utilization"
+                ] is None
+                assert (
+                    await client.get(
+                        f"/api/reports/workload/{other_id}",
+                        headers=employee,
+                        params={"week_of": tuesday},
+                    )
+                ).status_code == 404
+
+                task_report = await report("tasks", lead, limit=1, **period)
+                assert len(task_report["entries"]) == 1
+                assert sum(task_report["totals"]["status_counts"].values()) == 3
+                own_tasks = await report("tasks", employee, **period)
+                assert {task["id"] for task in own_tasks["entries"]} == {
+                    str(tasks[i].id) for i in (0, 2, 3)
+                }
+                own_leave = await report("leave", employee, **period)
+                assert Decimal(own_leave["totals"]["APPROVED"]["workdays"]) == 1
+                assert own_leave["totals"]["PENDING"]["requests"] == 0
+                admin_leave = await report("leave", admin, **period)
+                assert Decimal(admin_leave["totals"]["PENDING"]["workdays"]) == Decimal(
+                    "0.5"
+                )
+                assert (
+                    await client.get(
+                        "/api/reports/leave",
+                        headers=lead,
+                        params={**period, "employee_id": employee_id},
+                    )
+                ).status_code == 404
+
+                time = await report("time", employee, **period, offset=2)
+                assert Decimal(time["actual_hours"]) == 7 and time["days"] == []
+                assert Decimal(time["estimated_due_hours"]) == 14
+                assert Decimal(time["variance_hours"]) == -7
+                organization = await report("organization", admin)
+                assert organization["active_employee_count"] == 3
+                assert organization["project_status_counts"]["ACTIVE"] == 2
+                assert (
+                    await client.get("/api/reports/organization", headers=lead)
+                ).status_code == 403
+                assert (
+                    await client.get(
+                        "/api/reports/time",
+                        headers=admin,
+                        params={
+                            "start_date": tuesday,
+                            "end_date": monday,
+                        },
+                    )
+                ).status_code == 422
+            await transaction.rollback()
 
 
 @pytest.mark.asyncio

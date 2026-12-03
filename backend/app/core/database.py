@@ -17,3 +17,8 @@ class Database:
         self.sessions = async_sessionmaker(
             self.engine, expire_on_commit=False, autoflush=False
         )
+        self.reporting_sessions = async_sessionmaker(
+            self.engine.execution_options(isolation_level="REPEATABLE READ"),
+            expire_on_commit=False,
+            autoflush=False,
+        )
