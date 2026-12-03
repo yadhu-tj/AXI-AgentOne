@@ -1,15 +1,17 @@
+import asyncio
 import os
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.config import Settings
+from app.core.database import Database
 from app.main import create_app
 from app.modules.identity.security import SESSION_LIFETIME, issue_access
 from app.modules.models import (
@@ -17,11 +19,17 @@ from app.modules.models import (
     AuthSession,
     Department,
     Employee,
+    Project,
+    ProjectMember,
     Skill,
     Task,
+    TaskAssignmentHistory,
+    TimeLog,
     User,
 )
 from app.modules.projects import router as projects
+from app.modules.tasks import router as tasks_module
+from app.modules.time_tracking.router import IST
 
 KEY = "x" * 48
 DAY = date(2026, 12, 1)
@@ -76,6 +84,272 @@ async def seed_actors(database):
             token = issue_access(KEY, user.id, auth_session.id, now)
             actors[name] = ({"Authorization": f"Bearer {token}"}, employee_id)
         return actors, skill.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_concurrent_assignment_override_and_time_logs():
+    runtime_url = os.environ.get("TEST_DATABASE_URL")
+    migrator_url = os.environ.get("TEST_MIGRATION_DATABASE_URL") or os.environ.get(
+        "MIGRATION_DATABASE_URL"
+    )
+    if not runtime_url or not migrator_url:
+        pytest.skip(
+            "Set the runtime and migration URLs for the PostgreSQL test database"
+        )
+    from sqlalchemy.engine import make_url
+
+    runtime_target = make_url(runtime_url)
+    migration_target = make_url(migrator_url)
+    assert (runtime_target.host, runtime_target.port, runtime_target.database) == (
+        migration_target.host,
+        migration_target.port,
+        migration_target.database,
+    ), "Concurrent test fixtures require the migration URL for the test database"
+    app = create_app(
+        Settings(database_url=runtime_url, app_environment="test", auth_signing_key=KEY)
+    )
+    database = app.state.database
+    cleanup = Database(Settings(database_url=migrator_url, app_environment="test"))
+    today = datetime.now(IST).date()
+    marker = uuid4().hex[:10]
+    user_ids = [uuid4(), uuid4(), uuid4()]
+    employee_ids = [uuid4(), uuid4()]
+    project_ids = [uuid4(), uuid4()]
+    task_ids = [uuid4(), uuid4()]
+    department_id, skill_id = uuid4(), uuid4()
+    try:
+        async with database.sessions.begin() as session:
+            session.add_all(
+                [
+                    Department(id=department_id, name=f"Concurrent {marker}"),
+                    Skill(id=skill_id, name=f"Required {marker}"),
+                    *[
+                        User(
+                            id=user_id,
+                            role=role,
+                            email=f"{index}-{marker}@example.invalid",
+                            password_hash="fixture",
+                        )
+                        for index, (user_id, role) in enumerate(
+                            zip(
+                                user_ids,
+                                ("ADMIN", "TEAM_LEAD", "EMPLOYEE"),
+                                strict=True,
+                            )
+                        )
+                    ],
+                ]
+            )
+            await session.flush()
+            now = datetime.now(UTC)
+            headers = []
+            for user_id in user_ids:
+                auth = AuthSession(
+                    id=uuid4(),
+                    user_id=user_id,
+                    refresh_token_hash="fixture",
+                    created_at=now,
+                    expires_at=now + SESSION_LIFETIME,
+                    last_used_at=now,
+                )
+                session.add(auth)
+                headers.append(
+                    {
+                        "Authorization": f"Bearer {issue_access(KEY, user_id, auth.id, now)}"
+                    }
+                )
+            for index, employee_id in enumerate(employee_ids):
+                session.add(
+                    Employee(
+                        id=employee_id,
+                        user_id=user_ids[index + 1],
+                        employee_code=f"CC-{marker}-{index}",
+                        full_name=f"Fixture {index}",
+                        designation="Engineer",
+                        weekly_capacity_hours=Decimal(40),
+                        department_id=department_id,
+                        joining_date=today,
+                    )
+                )
+            await session.flush()
+            for index, project_id in enumerate(project_ids):
+                session.add(
+                    Project(
+                        id=project_id,
+                        project_code=f"CC-{marker}-{index}",
+                        name="Concurrent project",
+                        lead_employee_id=employee_ids[0],
+                        status="ACTIVE",
+                        start_date=today,
+                        due_date=today,
+                        created_by=user_ids[0],
+                    )
+                )
+            await session.flush()
+            for index, (project_id, task_id) in enumerate(
+                zip(project_ids, task_ids, strict=True)
+            ):
+                session.add(
+                    Task(
+                        id=task_id,
+                        task_code=f"CC-{marker}-{index}",
+                        title="Concurrent task",
+                        project_id=project_id,
+                        created_by=user_ids[0],
+                        priority="HIGH",
+                        estimated_hours=Decimal(25),
+                        due_date=today,
+                        status="TO_DO",
+                    )
+                )
+                session.add_all(
+                    ProjectMember(
+                        project_id=project_id,
+                        employee_id=employee_id,
+                        added_by=user_ids[0],
+                        joined_at=now,
+                        is_active=True,
+                    )
+                    for employee_id in employee_ids
+                )
+
+        async with (
+            app.router.lifespan_context(app),
+            AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="https://test.example.invalid",
+            ) as client,
+        ):
+            admin, lead, employee = headers
+            paths = [
+                f"/api/projects/{project_id}/tasks/{task_id}"
+                for project_id, task_id in zip(project_ids, task_ids, strict=True)
+            ]
+            body = {"employee_id": str(employee_ids[1])}
+            barrier = asyncio.Barrier(2)
+            original_lock = tasks_module.lock_employees
+
+            async def simultaneous_lock(session, ids):
+                await asyncio.wait_for(barrier.wait(), timeout=5)
+                return await original_lock(session, ids)
+
+            with patch.object(tasks_module, "lock_employees", simultaneous_lock):
+                responses = await asyncio.wait_for(
+                    asyncio.gather(
+                        client.put(f"{paths[0]}/assignment", headers=admin, json=body),
+                        client.put(f"{paths[1]}/assignment", headers=lead, json=body),
+                    ),
+                    timeout=15,
+                )
+            assert sorted(response.status_code for response in responses) == [200, 409]
+            winner = 0 if responses[0].status_code == 200 else 1
+            loser = 1 - winner
+            recommendation = await client.get(
+                f"{paths[loser]}/recommendations", headers=admin
+            )
+            target = next(
+                row
+                for row in recommendation.json()
+                if row["employee_id"] == body["employee_id"]
+            )
+            assert target["reasons"] == ["INSUFFICIENT_CAPACITY"]
+            edit = {
+                "title": "Concurrent task",
+                "priority": "HIGH",
+                "estimated_hours": "25",
+                "due_date": str(today),
+                "required_skill_ids": [str(skill_id)],
+            }
+            assert (
+                await client.put(paths[winner], headers=lead, json=edit)
+            ).status_code == 409
+            assert (
+                await client.put(
+                    paths[winner],
+                    headers=lead,
+                    json={**edit, "override_reason": "Training"},
+                )
+            ).status_code == 200
+            override = await client.put(
+                f"{paths[loser]}/assignment",
+                headers=admin,
+                json={**body, "override_reason": "Approved urgent cover"},
+            )
+            assert override.status_code == 200
+            hours = {"work_date": str(today), "hours": "13"}
+            entry = await client.post(
+                f"{paths[winner]}/time-logs", headers=employee, json=hours
+            )
+            assert entry.status_code == 201
+            capped = await client.post(
+                f"{paths[loser]}/time-logs", headers=employee, json=hours
+            )
+            assert capped.status_code == 409
+            assert capped.json()["error"]["code"] == "DAILY_HOURS_EXCEEDED"
+            future = await client.post(
+                f"{paths[loser]}/time-logs",
+                headers=employee,
+                json={**hours, "work_date": str(today + timedelta(days=1))},
+            )
+            assert future.status_code == 422
+            cleared = await client.put(
+                f"{paths[winner]}/assignment", headers=lead, json={"employee_id": None}
+            )
+            assert cleared.status_code == 200
+            logs = await client.get("/api/time-logs", headers=employee)
+            assert Decimal(logs.json()["total_hours"]) == 13
+            assert logs.json()["entries"][0]["id"] == entry.json()["id"]
+            page = await client.get(
+                f"{paths[winner]}/time-logs", headers=lead, params={"offset": 1}
+            )
+            assert (
+                page.json()["entries"] == []
+                and Decimal(page.json()["total_hours"]) == 13
+            )
+            corrected = await client.put(
+                f"{paths[winner]}/time-logs/{entry.json()['id']}",
+                headers=lead,
+                json={
+                    **hours,
+                    "hours": "12",
+                    "correction_reason": "Corrected timesheet",
+                },
+            )
+            assert corrected.status_code == 200
+            async with database.sessions() as session:
+                history = await session.scalar(
+                    select(TaskAssignmentHistory).where(
+                        TaskAssignmentHistory.task_id == task_ids[winner]
+                    )
+                )
+                assert history.unassigned_at is not None
+                audit = await session.scalar(
+                    select(AuditLog).where(
+                        AuditLog.request_id == UUID(override.headers["X-Request-ID"])
+                    )
+                )
+                assert audit.new_values["override"]["reason"] == "Approved urgent cover"
+    finally:
+        await database.engine.dispose()
+        try:
+            async with cleanup.sessions.begin() as session:
+                for model, column, ids in (
+                    (AuditLog, AuditLog.actor_user_id, user_ids),
+                    (TimeLog, TimeLog.task_id, task_ids),
+                    (TaskAssignmentHistory, TaskAssignmentHistory.task_id, task_ids),
+                    (Task, Task.id, task_ids),
+                    (ProjectMember, ProjectMember.project_id, project_ids),
+                    (Project, Project.id, project_ids),
+                    (Employee, Employee.id, employee_ids),
+                    (AuthSession, AuthSession.user_id, user_ids),
+                    (User, User.id, user_ids),
+                    (Skill, Skill.id, [skill_id]),
+                    (Department, Department.id, [department_id]),
+                ):
+                    await session.execute(delete(model).where(column.in_(ids)))
+        finally:
+            await cleanup.engine.dispose()
 
 
 @pytest.mark.asyncio
