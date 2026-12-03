@@ -15,7 +15,12 @@ from app.modules.identity.security import (
     refresh_session_id,
     unauthorized,
 )
-from app.modules.identity.service import actor_for_token, login, use_refresh
+from app.modules.identity.service import (
+    actor_for_token,
+    login,
+    revoke_access_session,
+    use_refresh,
+)
 
 AUTH_PATH = "/api/auth"
 REFRESH_COOKIE = "erp_refresh"
@@ -96,15 +101,30 @@ async def refresh_endpoint(request: Request, response: Response):
 
 
 @router.post("/logout", status_code=204)
-async def logout_endpoint(request: Request, response: Response) -> None:
-    check_origin(request, request.app.state.settings)
+async def logout_endpoint(
+    request: Request,
+    response: Response,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+) -> None:
+    settings = request.app.state.settings
+    check_origin(request, settings)
+    database: Database = request.app.state.database
     token = request.cookies.get(REFRESH_COOKIE)
+    revoked = False
     if token:
         try:
-            await use_refresh(request.app.state.database, token, revoke=True)
+            await use_refresh(database, token, revoke=True)
+            revoked = True
         except AppError as error:
-            if error.status_code != 401:
+            if error.status_code != 401 or credentials is None:
                 raise
+    if credentials is not None and not revoked:
+        await revoke_access_session(
+            database,
+            signing_key(settings),
+            credentials.credentials,
+            refresh_session_id(token) if token else None,
+        )
     response.headers["Cache-Control"] = "no-store"
     response.delete_cookie(
         REFRESH_COOKIE, path=AUTH_PATH, secure=True, httponly=True, samesite="strict"

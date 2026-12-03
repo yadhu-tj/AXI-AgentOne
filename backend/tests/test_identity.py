@@ -105,6 +105,9 @@ async def test_admin_login_refresh_and_revocation():
                     assert (
                         await replay.post("/api/auth/refresh", headers=origin_header)
                     ).status_code == 401
+                    assert (
+                        await replay.post("/api/auth/logout", headers=origin_header)
+                    ).status_code == 401
 
                 async with database.sessions.begin() as session:
                     stored = await session.scalar(
@@ -122,10 +125,42 @@ async def test_admin_login_refresh_and_revocation():
                 assert (
                     await client.get("/test/admin", headers=access)
                 ).status_code == 403
-                assert (
-                    await client.post("/api/auth/logout", headers=origin_header)
-                ).status_code == 204
+                async with AsyncClient(
+                    transport=ASGITransport(app=app), base_url=origin
+                ) as stale_tab:
+                    stale_tab.cookies.set(REFRESH_COOKIE, first, path="/api/auth")
+                    second_login = await stale_tab.post(
+                        "/api/auth/login", json=body, headers=origin_header
+                    )
+                    assert second_login.status_code == 200
+                    unrelated = {
+                        "Authorization": f"Bearer {second_login.json()['access_token']}"
+                    }
+                    stale_tab.cookies.clear()
+                    stale_tab.cookies.set(REFRESH_COOKIE, first, path="/api/auth")
+                    assert (
+                        await stale_tab.post(
+                            "/api/auth/logout", headers={**origin_header, **unrelated}
+                        )
+                    ).status_code == 401
+                    assert (
+                        await stale_tab.post(
+                            "/api/auth/logout", headers={**origin_header, **access}
+                        )
+                    ).status_code == 204
+                    assert (
+                        await stale_tab.get("/api/auth/me", headers=unrelated)
+                    ).status_code == 200
                 assert (
                     await client.get("/api/auth/me", headers=access)
+                ).status_code == 401
+                refreshed_access = {
+                    "Authorization": f"Bearer {rotated.json()['access_token']}"
+                }
+                assert (
+                    await client.get("/api/auth/me", headers=refreshed_access)
+                ).status_code == 401
+                assert (
+                    await client.post("/api/auth/refresh", headers=origin_header)
                 ).status_code == 401
             await transaction.rollback()

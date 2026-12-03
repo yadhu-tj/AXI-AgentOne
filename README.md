@@ -84,9 +84,10 @@ Use `POST /api/auth/login` with a JSON email and password, then send the returne
 access token as a Bearer token to `GET /api/auth/me`. The browser sends the
 Secure refresh cookie to `POST /api/auth/refresh` and `POST /api/auth/logout`.
 Serve the browser and API through the same HTTPS origin. Send the configured
-Origin header on these POST requests and serialize refresh and logout requests.
+Origin header on these POST requests. Send the current Bearer token on logout
+so it can revoke the same session if a refresh has just rotated the cookie.
 Each refresh replaces the previous token while preserving the session's original
-expiry. A stale token is rejected.
+expiry. A stale cookie by itself returns HTTP 401 on logout.
 
 ## Account and workforce administration
 

@@ -89,6 +89,20 @@ async def use_refresh(
         return user.id, replacement, auth_session.expires_at
 
 
+@retry_transaction
+async def revoke_access_session(
+    database: Database, key: str, token: str, expected_session_id: UUID | None
+) -> None:
+    user_id, session_id = access_identity(key, token)
+    if expected_session_id is not None and session_id != expected_session_id:
+        raise unauthorized()
+    async with unit_of_work(database.sessions) as session:
+        _, auth_session = await load_active_session(
+            session, user_id, session_id, lock=True
+        )
+        auth_session.revoked_at = datetime.now(UTC)
+
+
 async def load_active_session(
     session: AsyncSession, user_id: UUID, session_id: UUID, *, lock: bool
 ) -> tuple[User, AuthSession]:
