@@ -108,3 +108,22 @@ expiry. A stale token is rejected.
 Write operations record the actor, request identifier, and relevant changes in
 the same transaction as the business update. Endpoint schemas are available
 through FastAPI's `/docs`.
+
+## Projects and tasks
+
+Administrators create projects under `/api/projects` and can change the lead.
+Creating a project or appointing a lead also activates that employee's project
+membership. Administrators and the project's lead manage the project and its
+members. Other active members can view the project summary and their own tasks.
+
+Projects start as `PLANNED` and can move to `ACTIVE`. Active projects can be
+put on hold or completed. An on-hold project must be resumed before completion.
+Completion requires every task to be done or cancelled. Any open project can
+be cancelled, which cancels unfinished tasks in the same transaction and
+preserves completed tasks.
+
+Create tasks under `/api/projects/{project_id}/tasks` while the project is
+planned or active. Assignees can start their tasks and submit them for review.
+An administrator or the project's lead can approve completion, return a task
+from review, or cancel an unfinished task. Assignment and revalidation of
+capacity-sensitive edits to assigned tasks are part of Milestone 04.

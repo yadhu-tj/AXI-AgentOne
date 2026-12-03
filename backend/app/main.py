@@ -12,6 +12,8 @@ from app.core.errors import AppError, register_error_handlers
 from app.modules import models  # noqa: F401
 from app.modules.identity.accounts import router as accounts_router
 from app.modules.identity.router import router as identity_router
+from app.modules.projects.router import router as projects_router
+from app.modules.tasks.router import router as tasks_router
 from app.modules.workforce.router import router as workforce_router
 
 
@@ -33,6 +35,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(identity_router)
     app.include_router(accounts_router)
     app.include_router(workforce_router)
+    app.include_router(projects_router)
+    app.include_router(tasks_router)
 
     @app.get("/health/live")
     async def live() -> dict[str, str]:
