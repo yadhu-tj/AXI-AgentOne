@@ -198,3 +198,25 @@ The adapter exposes six read-only reporting tools. The text service runs one
 turn at a time per application process, with per-user turn limits, a shared
 provider call budget, and time limits for each turn. Run a single worker for a
 shared local budget. The test suite uses a fake provider and requires no key.
+
+### Assignment proposals
+
+Send an explicit command such as `propose assign TSK-000001 to EMP-000002`
+through the session's messages endpoint. For a nonmember, use
+`propose add member and assign TSK-000001 to EMP-000002`. A client can also send
+the `proposal` object with `action_type`, `task_id`, and `employee_id` to use a
+structured selection. Include a UUID in `client_request_id` and reuse it when
+retrying the same proposal. Free-form reporting messages expose read-only tools.
+
+The response includes a structured proposal for review. An administrator can
+have one pending proposal per AXI session. Proposals expire after 15 minutes.
+Use `GET /api/pending-actions` or `GET /api/pending-actions/{id}` to recover the
+current state. Closing the AXI session resolves its pending proposal.
+
+Use `POST /api/pending-actions/{id}/confirm` for the administrator's button
+confirmation, or `POST /api/pending-actions/{id}/reject` to decline. These
+requests return the stored terminal outcome on retry. Confirmation rechecks
+the task, membership, required skills, and capacity before committing the
+assignment, history, and audit entries together. It runs independently of Groq.
+Use `python -m app.modules.pending_actions.expire` to record expiry for
+unattended proposals.
