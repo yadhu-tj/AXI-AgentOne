@@ -34,6 +34,7 @@ from app.modules.reporting.service import (
     task_totals,
     time_scope,
 )
+from app.modules.tasks.lifecycle import TERMINAL_TASKS
 from app.modules.tasks.models import Task
 from app.modules.time_tracking.models import TimeLog
 from app.modules.workforce.models import Department, Employee, Skill
@@ -199,6 +200,7 @@ async def tasks_report(
     project_id: UUID | None = None,
     limit: Limit = 50,
     offset: Offset = 0,
+    overdue_only: bool = False,
 ) -> TasksReport:
     enforce_role(actor, "ADMIN", "TEAM_LEAD", "EMPLOYEE")
     query = (
@@ -212,6 +214,10 @@ async def tasks_report(
         await visible_project(session, project_id, actor)
         query = query.where(Project.id == project_id)
     stamp = timestamp()
+    if overdue_only:
+        query = query.where(
+            Task.due_date < stamp.as_of_date, Task.status.not_in(TERMINAL_TASKS)
+        )
     totals = await task_totals(session, query, stamp.as_of_date)
     rows = await session.scalars(
         query.order_by(Task.due_date, Task.id).offset(offset).limit(limit)

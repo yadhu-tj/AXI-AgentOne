@@ -302,6 +302,8 @@ async def test_reports_totals_periods_and_role_boundaries():
                 ).status_code == 404
 
                 task_report = await report("tasks", lead, limit=1, **period)
+                overdue = await report("tasks", lead, overdue_only="true", **period)
+                assert [row["id"] for row in overdue["entries"]] == [str(tasks[1].id)]
                 assert len(task_report["entries"]) == 1
                 assert sum(task_report["totals"]["status_counts"].values()) == 3
                 own_tasks = await report("tasks", employee, **period)
