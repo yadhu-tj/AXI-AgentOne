@@ -17,6 +17,11 @@ class Settings(BaseSettings):
     readiness_timeout_seconds: float = Field(default=3, gt=0, le=10)
     auth_signing_key: SecretStr | None = Field(default=None, min_length=32)
     auth_origin: str = "http://localhost:3000"
+    axi_enabled: bool = False
+    groq_api_key: SecretStr | None = None
+    groq_model: str = "openai/gpt-oss-20b"
+    axi_turns_per_minute: int = Field(default=4, ge=1, le=60)
+    axi_groq_calls_per_minute: int = Field(default=12, ge=1, le=120)
 
     @field_validator("database_url")
     @classmethod
