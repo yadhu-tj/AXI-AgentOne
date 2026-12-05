@@ -19,6 +19,7 @@ from app.modules.projects.access import (
     require_manager,
     visible_project,
 )
+from app.modules.projects.membership import activate_membership
 from app.modules.projects.models import Project, ProjectMember, project_code_sequence
 from app.modules.tasks.assignment import close_assignment
 from app.modules.tasks.lifecycle import TERMINAL_TASKS, lock_assignees, set_task_status
@@ -105,18 +106,16 @@ async def activate_member(
     employee = await session.get(Employee, employee_id, with_for_update=True)
     if employee is None or not employee.is_active:
         raise AppError(404, "EMPLOYEE_NOT_FOUND", "Active employee not found.")
-    member = await session.get(ProjectMember, (project.id, employee_id))
-    if member is not None and member.is_active:
+    member, previous = await activate_membership(
+        session, project.id, employee_id, actor.user_id
+    )
+    if previous:
         return member
-    before = {"employee_id": str(employee_id), "is_active": False} if member else None
-    if member is None:
-        member = ProjectMember(
-            project_id=project.id, employee_id=employee_id, is_active=True
-        )
-        session.add(member)
-    member.is_active = True
-    member.added_by = actor.user_id
-    member.joined_at = datetime.now(UTC)
+    before = (
+        {"employee_id": str(employee_id), "is_active": False}
+        if previous is False
+        else None
+    )
     audit_project(
         session,
         request,

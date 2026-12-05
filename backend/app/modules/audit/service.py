@@ -1,3 +1,4 @@
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +17,8 @@ def record_change(
     entity_id: UUID,
     before: dict | None = None,
     after: dict | None = None,
+    source: Literal["MANUAL", "AXI"] = "MANUAL",
+    pending_action_id: UUID | None = None,
 ) -> None:
     session.add(
         AuditLog(
@@ -24,7 +27,8 @@ def record_change(
             entity_type=entity_type,
             entity_id=entity_id,
             request_id=request_id,
-            source="MANUAL",
+            source=source,
+            pending_action_id=pending_action_id,
             old_values=before,
             new_values=after,
         )
