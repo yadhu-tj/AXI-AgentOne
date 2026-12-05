@@ -18,6 +18,7 @@ from app.modules.capacity.router import router as capacity_router
 from app.modules.identity.accounts import router as accounts_router
 from app.modules.identity.router import router as identity_router
 from app.modules.leave.router import router as leave_router
+from app.modules.pending_actions.router import router as pending_actions_router
 from app.modules.projects.router import router as projects_router
 from app.modules.reporting.router import router as reporting_router
 from app.modules.tasks.router import router as tasks_router
@@ -63,6 +64,7 @@ def create_app(
     app.include_router(time_router)
     app.include_router(reporting_router)
     app.include_router(axi_router)
+    app.include_router(pending_actions_router)
 
     @app.get("/health/live")
     async def live() -> dict[str, str]:
