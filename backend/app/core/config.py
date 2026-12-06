@@ -18,6 +18,10 @@ class Settings(BaseSettings):
     auth_signing_key: SecretStr | None = Field(default=None, min_length=32)
     auth_origin: str = "http://localhost:3000"
     axi_enabled: bool = False
+    axi_voice_enabled: bool = False
+    axi_voice_confirmation_enabled: bool = False
+    sarvam_api_key: SecretStr | None = None
+    axi_speech_calls_per_minute: int = Field(default=8, ge=1, le=60)
     groq_api_key: SecretStr | None = None
     groq_model: str = "openai/gpt-oss-20b"
     axi_turns_per_minute: int = Field(default=4, ge=1, le=60)
