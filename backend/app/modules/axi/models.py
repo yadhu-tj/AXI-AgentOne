@@ -47,3 +47,8 @@ class AxiMessage(Entity, Created, Base):
     message_metadata: Mapped[dict | None] = mapped_column(
         "metadata", JSONB(none_as_null=True)
     )
+
+    @property
+    def pending_action_id(self) -> UUID | None:
+        value = (self.message_metadata or {}).get("pending_action_id")
+        return UUID(value) if value else None

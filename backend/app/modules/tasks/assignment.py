@@ -1,7 +1,7 @@
 from collections import defaultdict
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel
 from sqlalchemy import func, select
@@ -117,16 +117,22 @@ async def evaluate(
     return candidates
 
 
-def validate_candidate(candidate: Candidate, override_reason: str | None) -> None:
+def validate_candidate(
+    candidate: Candidate, override_reason: str | None, *, add_membership: bool = False
+) -> None:
     hard = {"EMPLOYEE_INACTIVE", "PROJECT_MEMBERSHIP_REQUIRED"}
     reasons = set(candidate.reasons)
+    if add_membership:
+        reasons.discard("PROJECT_MEMBERSHIP_REQUIRED")
     if reasons & hard or (reasons and override_reason is None):
         raise AppError(
             409,
             "EMPLOYEE_INELIGIBLE",
             "The employee does not meet assignment requirements.",
             details={
-                "reasons": candidate.reasons,
+                "reasons": [
+                    reason for reason in candidate.reasons if reason in reasons
+                ],
                 "missing_skill_ids": [
                     str(value) for value in candidate.missing_skill_ids
                 ],
@@ -150,17 +156,19 @@ async def close_assignment(session: AsyncSession, task: Task, now: datetime) -> 
 
 async def replace_assignment(
     session: AsyncSession, task: Task, employee_id: UUID | None, user_id: UUID
-):
+) -> TaskAssignmentHistory | None:
     now = datetime.now(UTC)
     await close_assignment(session, task, now)
+    assignment = None
     if employee_id is not None:
-        session.add(
-            TaskAssignmentHistory(
-                task_id=task.id,
-                employee_id=employee_id,
-                assigned_by=user_id,
-                assigned_at=now,
-            )
+        assignment = TaskAssignmentHistory(
+            id=uuid4(),
+            task_id=task.id,
+            employee_id=employee_id,
+            assigned_by=user_id,
+            assigned_at=now,
         )
+        session.add(assignment)
     task.assigned_employee_id = employee_id
     task.status = "TO_DO"
+    return assignment
