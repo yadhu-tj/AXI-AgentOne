@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -13,6 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.core.config import Settings
 from app.core.database import Database
 from app.main import create_app
+from app.modules.axi.provider import FunctionCall, ProviderTurn, ToolCall
 from app.modules.capacity.service import week_start
 from app.modules.identity.security import SESSION_LIFETIME, issue_access
 from app.modules.leave import router as leave_module
@@ -345,6 +347,99 @@ async def test_reports_totals_periods_and_role_boundaries():
                         },
                     )
                 ).status_code == 422
+
+                async with database.sessions.begin() as session:
+                    other_profile = await session.get(Employee, other_id)
+                    other_profile.full_name = "employee"
+
+                calls = [
+                    ("get_organization_overview", {}),
+                    ("get_project_report", {"project": "report-1"}),
+                    (
+                        "get_workload_report",
+                        {"employee": "test-employee", "week_of": str(tuesday)},
+                    ),
+                    (
+                        "get_task_report",
+                        {**period, "project": "Led project", "overdue_only": True},
+                    ),
+                    ("get_leave_report", {**period, "employee": "test-employee"}),
+                    ("get_time_report", {**period, "project": "Led project"}),
+                    (
+                        "get_workload_report",
+                        {"employee": "employee", "week_of": str(tuesday)},
+                    ),
+                    ("get_project_report", {"project": "Missing project"}),
+                    (
+                        "get_task_report",
+                        {"start_date": str(tuesday), "end_date": str(monday)},
+                    ),
+                ]
+
+                class ReportProvider:
+                    async def complete(self, messages, tools):
+                        assert {tool["function"]["name"] for tool in tools} == {
+                            name for name, _ in calls
+                        }
+                        outputs = [
+                            json.loads(message["content"])
+                            for message in messages
+                            if message["role"] == "tool"
+                        ]
+                        if not outputs:
+                            return ProviderTurn(
+                                tool_calls=[
+                                    ToolCall(
+                                        id=f"report-{index}",
+                                        function=FunctionCall(
+                                            name=name,
+                                            arguments=json.dumps(arguments),
+                                        ),
+                                    )
+                                    for index, (name, arguments) in enumerate(calls)
+                                ]
+                            )
+                        (
+                            overview,
+                            project,
+                            workload,
+                            task,
+                            leave,
+                            time,
+                            ambiguous,
+                            missing,
+                            invalid,
+                        ) = outputs
+                        assert overview["active_employee_count"] == 3
+                        assert project["project_id"] == str(owned.id)
+                        assert Decimal(workload["capacity"]["allocated_hours"]) == 14
+                        assert [row["id"] for row in task["entries"]] == [
+                            str(tasks[1].id)
+                        ]
+                        assert Decimal(leave["totals"]["APPROVED"]["workdays"]) == 1
+                        assert Decimal(time["actual_hours"]) == 6
+                        assert ambiguous["error"] == "AMBIGUOUS_REFERENCE"
+                        assert len(ambiguous["matching_codes"]) == 2
+                        assert missing["error"] == "REFERENCE_NOT_FOUND"
+                        assert invalid["error"] == "INVALID_TOOL_ARGUMENTS"
+                        return ProviderTurn(
+                            content="All six reports returned the expected results."
+                        )
+
+                app.state.settings.axi_enabled = True
+                app.state.axi.provider = ReportProvider()
+                chat = await client.post("/api/axi/sessions", headers=admin, json={})
+                assert chat.status_code == 201
+                answer = await client.post(
+                    f"/api/axi/sessions/{chat.json()['id']}/messages",
+                    headers=admin,
+                    json={"content": "Compare the report data."},
+                )
+                assert answer.status_code == 201, answer.text
+                assert (
+                    answer.json()["content"]
+                    == "All six reports returned the expected results."
+                )
             await transaction.rollback()
 
 
