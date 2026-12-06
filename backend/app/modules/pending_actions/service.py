@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -382,9 +383,26 @@ async def prepare_proposal(
 
 
 async def confirm_action(
-    session: AsyncSession, action_id: UUID, actor: ActorContext, request_id: UUID
+    session: AsyncSession,
+    action_id: UUID,
+    actor: ActorContext,
+    request_id: UUID,
 ) -> PendingAction:
     row, action = await lock_owned_action(session, action_id, actor)
+    return await confirm_locked_action(
+        session, row, action, actor, request_id, method="UI"
+    )
+
+
+async def confirm_locked_action(
+    session: AsyncSession,
+    row: AxiSession,
+    action: PendingAction,
+    actor: ActorContext,
+    request_id: UUID,
+    *,
+    method: Literal["UI", "VOICE"],
+) -> PendingAction:
     if action.status != "PENDING" or expire_if_due(session, action, request_id, actor):
         return action
     if row.closed_at is not None:
@@ -466,7 +484,7 @@ async def confirm_action(
         after={"employee_id": str(target.employee.id), "status": target.task.status},
     )
     action.confirmed_by = actor.user_id
-    action.confirmation_method = "UI"
+    action.confirmation_method = method
     resolve_action(
         session,
         action,
