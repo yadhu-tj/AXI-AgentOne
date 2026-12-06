@@ -24,6 +24,7 @@ MAX_AUDIO_SECONDS = 12
 PHRASES: dict[str, SpeechDecision] = {
     "confirm assignment": "CONFIRM",
     "അസൈൻമെന്റ് സ്ഥിരീകരിക്കൂ": "CONFIRM",
+    "assignment സ്ഥിരീകരിക്കൂ": "CONFIRM",
     "assignment confirm ചെയ്യൂ": "CONFIRM",
     "reject assignment": "REJECT",
     "അസൈൻമെന്റ് വേണ്ട": "REJECT",

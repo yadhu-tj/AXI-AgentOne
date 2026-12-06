@@ -14,6 +14,8 @@ from app.modules.axi.speech import SarvamProvider, speech_decision
         (" CONFIRM   ASSIGNMENT. ", "CONFIRM"),
         ("അസൈൻമെന്റ് സ്ഥിരീകരിക്കൂ", "CONFIRM"),
         ("Assignment confirm ചെയ്യൂ.", "CONFIRM"),
+        ("Assignment സ്ഥിരീകരിക്കൂ.", "CONFIRM"),
+        ("Assignment confirm થયું.", None),
         ("അസൈൻമെന്റ് വേണ്ട", "REJECT"),
         ("Assignment cancel ചെയ്യൂ", "REJECT"),
         ("Don't confirm assignment", None),
