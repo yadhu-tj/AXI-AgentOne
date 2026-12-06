@@ -13,6 +13,12 @@ class Database:
             pool_pre_ping=True,
             isolation_level="READ COMMITTED",
             hide_parameters=True,
+            connect_args={
+                "server_settings": {
+                    "lock_timeout": "3000",
+                    "statement_timeout": "10000",
+                }
+            },
         )
         self.sessions = async_sessionmaker(
             self.engine, expire_on_commit=False, autoflush=False

@@ -49,6 +49,8 @@ async def session(database: Database) -> AsyncIterator[AsyncSession]:
 
 async def test_runtime_audit_permissions(session: AsyncSession):
     assert await session.scalar(text("SELECT current_user")) == "erp_runtime"
+    assert await session.scalar(text("SHOW lock_timeout")) == "3s"
+    assert await session.scalar(text("SHOW statement_timeout")) == "10s"
     row = AuditLog(
         action="TEST",
         entity_type="settings",

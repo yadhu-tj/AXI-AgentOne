@@ -16,6 +16,8 @@ class DatabaseFailure(Exception):
     [
         ("40001", False, 3),
         ("40P01", False, 3),
+        ("55P03", False, 3),
+        ("57014", False, 1),
         ("23505", False, 1),
         ("08006", True, 1),
         ("40001", True, 1),
