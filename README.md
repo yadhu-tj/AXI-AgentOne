@@ -220,3 +220,31 @@ the task, membership, required skills, and capacity before committing the
 assignment, history, and audit entries together. It runs independently of Groq.
 Use `python -m app.modules.pending_actions.expire` to record expiry for
 unattended proposals.
+
+### AXI voice
+
+Voice is off by default. For supervised testing, set `SARVAM_API_KEY` and
+`AXI_VOICE_ENABLED=true` in `backend/.env`. Switch on
+`AXI_VOICE_CONFIRMATION_ENABLED=true` only for supervised confirmation.
+Administrators can pause voice and confirmation at runtime with
+`PUT /api/axi/voice/settings` using `enabled` and `confirmation_enabled`.
+
+- `POST /api/axi/sessions/{id}/voice/transcribe` transcribes a WAV recording.
+  Review the transcript, then send it through the existing text endpoint.
+- `POST /api/axi/sessions/{id}/messages/{message_id}/speech?language=ml-IN`
+  returns WAV audio for an assistant message. Use `en-IN` for English.
+- After playback finishes, use `POST /api/pending-actions/{id}/voice-challenge`.
+  Within 15 seconds, send the recording to
+  `POST /api/pending-actions/{id}/voice-confirm` with the nonce in the
+  `X-AXI-Voice-Challenge` header. Upload a mono, 16-bit PCM WAV recording
+  of up to 12 seconds with `Content-Type: audio/wav`. Sample rates from
+  8 to 24 kHz are accepted. Use 16 kHz for the speech adapter.
+
+Confirmation accepts exact phrases such as “Confirm assignment”,
+“അസൈൻമെന്റ് സ്ഥിരീകരിക്കൂ”, and “Assignment confirm ചെയ്യൂ”.
+Rejection accepts “Reject assignment”, “അസൈൻമെന്റ് വേണ്ട”, and
+“Assignment cancel ചെയ്യൂ”. Each submitted challenge is single-use.
+Keep the button available for unrecognized speech, provider failures,
+or expired challenges. Voice confirmation requires supervision and a
+signed-in administrator. Microphone and playback controls belong to the
+frontend milestone.

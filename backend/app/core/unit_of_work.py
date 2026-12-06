@@ -21,7 +21,11 @@ def retry_transaction[**P, T](
                 return await operation(*args, **kwargs)
             except DBAPIError as error:
                 state = getattr(error.orig, "sqlstate", None)
-                if error.connection_invalidated or state not in {"40001", "40P01"}:
+                if error.connection_invalidated or state not in {
+                    "40001",
+                    "40P01",
+                    "55P03",
+                }:
                     raise
                 if attempt == 2:
                     raise AppError(

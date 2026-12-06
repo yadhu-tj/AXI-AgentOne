@@ -14,6 +14,8 @@ from app.modules import models  # noqa: F401
 from app.modules.axi.provider import GroqProvider, TextProvider
 from app.modules.axi.router import router as axi_router
 from app.modules.axi.service import TextAgent
+from app.modules.axi.speech import SarvamProvider, SpeechProvider, SpeechService
+from app.modules.axi.voice import router as voice_router
 from app.modules.capacity.router import router as capacity_router
 from app.modules.identity.accounts import router as accounts_router
 from app.modules.identity.router import router as identity_router
@@ -27,7 +29,10 @@ from app.modules.workforce.router import router as workforce_router
 
 
 def create_app(
-    settings: Settings | None = None, *, text_provider: TextProvider | None = None
+    settings: Settings | None = None,
+    *,
+    text_provider: TextProvider | None = None,
+    speech_provider: SpeechProvider | None = None,
 ) -> FastAPI:
     config = settings if settings is not None else Settings()
     database = Database(config)
@@ -36,6 +41,17 @@ def create_app(
         client = httpx.AsyncClient()
         text_provider = GroqProvider(
             client, config.groq_api_key.get_secret_value(), config.groq_model
+        )
+    if (
+        speech_provider is None
+        and config.axi_enabled
+        and config.axi_voice_enabled
+        and config.sarvam_api_key
+    ):
+        if client is None:
+            client = httpx.AsyncClient()
+        speech_provider = SarvamProvider(
+            client, config.sarvam_api_key.get_secret_value()
         )
 
     @asynccontextmanager
@@ -53,6 +69,9 @@ def create_app(
     app.state.database = database
     app.state.settings = config
     app.state.axi = TextAgent(config, text_provider)
+    app.state.speech = SpeechService(
+        speech_provider, config.axi_speech_calls_per_minute
+    )
     register_error_handlers(app)
     app.include_router(identity_router)
     app.include_router(accounts_router)
@@ -65,6 +84,7 @@ def create_app(
     app.include_router(reporting_router)
     app.include_router(axi_router)
     app.include_router(pending_actions_router)
+    app.include_router(voice_router)
 
     @app.get("/health/live")
     async def live() -> dict[str, str]:
