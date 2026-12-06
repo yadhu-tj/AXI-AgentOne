@@ -88,7 +88,14 @@ async def pending_api(fake_speech):
         migrator.database,
     )
     settings = Settings(
-        database_url=url, app_environment="test", auth_signing_key=KEY, axi_enabled=True
+        database_url=url,
+        app_environment="test",
+        auth_signing_key=KEY,
+        axi_enabled=True,
+        axi_voice_enabled=False,
+        axi_voice_confirmation_enabled=False,
+        groq_api_key=None,
+        sarvam_api_key=None,
     )
     app = create_app(settings, speech_provider=fake_speech)
     database = app.state.database
