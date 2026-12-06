@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 from app.core.errors import AppError
+from app.modules.axi import speech
 from app.modules.axi.speech import SarvamProvider, speech_decision
 
 
@@ -66,3 +67,35 @@ async def test_sarvam_adapter_contract_and_rate_limit():
         with pytest.raises(AppError, match="cooling down"):
             await provider.transcribe(wav)
         assert len(calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_sarvam_speech_endpoints_recover_independently(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(speech, "monotonic", lambda: clock[0])
+    wav = b"RIFF" + bytes(4) + b"WAVE" + bytes(32)
+    recognition_calls = 0
+
+    def reply(request):
+        nonlocal recognition_calls
+        if request.url.path == "/text-to-speech":
+            return httpx.Response(
+                200, json={"audios": [base64.b64encode(wav).decode()]}
+            )
+        recognition_calls += 1
+        if recognition_calls <= 3:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"transcript": "Fixture text"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        provider = SarvamProvider(client, "fixture-private-key")
+        assert "fixture-private-key" not in repr(provider)
+        for _ in range(3):
+            with pytest.raises(AppError, match="unavailable"):
+                await provider.transcribe(wav)
+        with pytest.raises(AppError, match="cooling down"):
+            await provider.transcribe(wav)
+        assert recognition_calls == 3
+        assert await provider.synthesize("Fixture speech", "ml-IN") == wav
+        clock[0] += 31
+        assert (await provider.transcribe(wav)).transcript == "Fixture text"

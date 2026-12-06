@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.config import Settings
 from app.core.database import Database
+from app.core.errors import AppError
 from app.main import create_app
 from app.modules.axi.speech import Transcript
 from app.modules.identity.security import SESSION_LIFETIME, issue_access
@@ -268,6 +269,50 @@ async def new_session(client, admin):
     result = await client.post("/api/axi/sessions", headers=admin, json={})
     assert result.status_code == 201, result.text
     return f"/api/axi/sessions/{result.json()['id']}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_button_confirmation_works_after_speech_provider_failure(
+    pending_api, fake_speech, monkeypatch
+):
+    client, _, settings, (admin, _, _, _), _, suffix = pending_api
+    settings.axi_voice_enabled = settings.axi_voice_confirmation_enabled = True
+    session_path = await new_session(client, admin)
+    draft = await client.post(
+        f"{session_path}/messages",
+        headers=admin,
+        json={
+            "content": f"propose add member and assign TSK-{suffix} to EMP-{suffix}",
+            "client_request_id": str(uuid4()),
+        },
+    )
+    assert draft.status_code == 201
+    path = f"/api/pending-actions/{draft.json()['pending_action_id']}"
+    challenge = await client.post(f"{path}/voice-challenge", headers=admin)
+    assert challenge.status_code == 201
+
+    async def unavailable(audio):
+        raise AppError(503, "AXI_SPEECH_UNAVAILABLE", "Speech is unavailable.")
+
+    monkeypatch.setattr(fake_speech, "transcribe", unavailable)
+    voice = await client.post(
+        f"{path}/voice-confirm",
+        headers={
+            **admin,
+            "Content-Type": "audio/wav",
+            "X-AXI-Voice-Challenge": challenge.json()["nonce"],
+        },
+        content=sample_wav(),
+    )
+    assert voice.status_code == 503
+    assert (await client.get(path, headers=admin)).json()["status"] == "PENDING"
+    button = await client.post(f"{path}/confirm", headers=admin)
+    assert button.status_code == 200
+    assert (button.json()["status"], button.json()["confirmation_method"]) == (
+        "EXECUTED",
+        "UI",
+    )
 
 
 @pytest.mark.asyncio

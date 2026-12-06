@@ -3,7 +3,7 @@ import base64
 import binascii
 import wave
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import BytesIO
 from time import monotonic
 from typing import Literal, Protocol
@@ -102,9 +102,7 @@ class SpeechProvider(Protocol):
 
 
 @dataclass
-class SarvamProvider:
-    client: httpx.AsyncClient
-    api_key: str
+class SpeechCircuit:
     cooldown_until: float = 0
     failures: int = 0
 
@@ -113,8 +111,16 @@ class SarvamProvider:
         if self.failures >= 3:
             self.cooldown_until = monotonic() + 30
 
-    async def post(self, path: str, **kwargs) -> bytes:
-        if monotonic() < self.cooldown_until:
+
+@dataclass
+class SarvamProvider:
+    client: httpx.AsyncClient
+    api_key: str = field(repr=False)
+    stt: SpeechCircuit = field(default_factory=SpeechCircuit)
+    tts: SpeechCircuit = field(default_factory=SpeechCircuit)
+
+    async def post(self, path: str, circuit: SpeechCircuit, **kwargs) -> bytes:
+        if monotonic() < circuit.cooldown_until:
             raise AppError(
                 503,
                 "AXI_SPEECH_COOLDOWN",
@@ -122,14 +128,15 @@ class SarvamProvider:
                 retryable=True,
             )
         try:
-            response = await self.client.post(
-                f"{SARVAM_URL}/{path}",
-                headers={"api-subscription-key": self.api_key},
-                timeout=12,
-                **kwargs,
-            )
-        except httpx.TimeoutException:
-            self.record_failure()
+            async with asyncio.timeout(11):
+                response = await self.client.post(
+                    f"{SARVAM_URL}/{path}",
+                    headers={"api-subscription-key": self.api_key},
+                    timeout=10,
+                    **kwargs,
+                )
+        except (TimeoutError, httpx.TimeoutException):
+            circuit.record_failure()
             raise AppError(
                 504,
                 "AXI_SPEECH_TIMEOUT",
@@ -137,7 +144,7 @@ class SarvamProvider:
                 retryable=True,
             ) from None
         except httpx.RequestError:
-            self.record_failure()
+            circuit.record_failure()
             raise AppError(
                 503,
                 "AXI_SPEECH_UNAVAILABLE",
@@ -153,7 +160,7 @@ class SarvamProvider:
                 and len(retry_after) <= 5
                 else 60
             )
-            self.cooldown_until = monotonic() + max(1, min(delay, 3600))
+            circuit.cooldown_until = monotonic() + max(1, min(delay, 3600))
             raise AppError(
                 429,
                 "AXI_SPEECH_RATE_LIMIT",
@@ -161,14 +168,14 @@ class SarvamProvider:
                 retryable=True,
             )
         if response.status_code in (401, 403, 402):
-            self.cooldown_until = monotonic() + 60
+            circuit.cooldown_until = monotonic() + 60
             raise AppError(
                 503,
                 "AXI_SPEECH_UNAVAILABLE",
                 "The speech provider rejected its credentials or quota.",
             )
         if response.status_code >= 500:
-            self.record_failure()
+            circuit.record_failure()
             raise AppError(
                 503,
                 "AXI_SPEECH_UNAVAILABLE",
@@ -186,24 +193,26 @@ class SarvamProvider:
     async def transcribe(self, audio: bytes) -> Transcript:
         raw = await self.post(
             "speech-to-text",
+            self.stt,
             files={"file": ("clip.wav", audio, "audio/wav")},
             data={"model": "saaras:v4", "mode": "codemix", "language_code": "unknown"},
         )
         try:
             result = Transcript.model_validate_json(raw)
         except ValidationError:
-            self.record_failure()
+            self.stt.record_failure()
             raise AppError(
                 502,
                 "AXI_SPEECH_PROVIDER_RESPONSE",
                 "The speech provider returned invalid text.",
             ) from None
-        self.failures = 0
+        self.stt.failures = 0
         return result
 
     async def synthesize(self, text: str, language: Language) -> bytes:
         raw = await self.post(
             "text-to-speech",
+            self.tts,
             json={
                 "text": text,
                 "language_code": language,
@@ -219,13 +228,13 @@ class SarvamProvider:
             if len(audio) < 44 or audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
                 raise ValueError
         except (ValidationError, binascii.Error, ValueError):
-            self.record_failure()
+            self.tts.record_failure()
             raise AppError(
                 502,
                 "AXI_SPEECH_PROVIDER_RESPONSE",
                 "The speech provider returned invalid audio.",
             ) from None
-        self.failures = 0
+        self.tts.failures = 0
         return audio
 
 
