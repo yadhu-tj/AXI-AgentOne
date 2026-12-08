@@ -1,7 +1,8 @@
 # Workforce ERP
 
-Workforce ERP is a single-organization ERP with a React frontend, FastAPI, and PostgreSQL.
-See the [implementation plan](PROJECT%20.md%20Doc/07_implementation_plan_v1.1.md) for milestone scope.
+Workforce ERP is a single-organization ERP with a React frontend, FastAPI backend, and PostgreSQL.
+The backend foundation includes the first database migration and health endpoints.
+See the [implementation plan](PROJECT%20.md%20Doc/07_implementation_plan_v1.1.md) for milestone scopes.
 
 ## Local setup
 
