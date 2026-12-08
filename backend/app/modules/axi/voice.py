@@ -114,7 +114,11 @@ async def set_voice_settings(
 
 @router.post("/api/axi/sessions/{session_id}/voice/transcribe")
 async def transcribe(
-    session_id: UUID, request: Request, response: Response, actor: Actor
+    session_id: UUID,
+    request: Request,
+    response: Response,
+    actor: Actor,
+    language: Language | None = None,
 ) -> Transcript:
     provider = provider_for(request, actor)
     audio = await read_wav(request)
@@ -122,7 +126,9 @@ async def transcribe(
         await check_voice_switches(session, actor)
         require_open(await owned_session(session, session_id, actor))
     response.headers.update(NO_STORE)
-    return await request.app.state.speech.call(provider.transcribe, audio)
+    if language is None:
+        return await request.app.state.speech.call(provider.transcribe, audio)
+    return await request.app.state.speech.call(provider.transcribe, audio, language)
 
 
 @router.post("/api/axi/sessions/{session_id}/messages/{message_id}/speech")
@@ -162,7 +168,7 @@ async def synthesize(
                 "AXI_VOICE_LISTENING",
                 "Speech playback is blocked during voice confirmation.",
             )
-        content = message.content.strip()
+        content = message.content.replace("**", "").strip()
         if not content or len(content) > 2500 or speech_decision(content) is not None:
             raise AppError(
                 422,

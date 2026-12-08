@@ -97,7 +97,9 @@ class AudioPayload(BaseModel):
 
 
 class SpeechProvider(Protocol):
-    async def transcribe(self, audio: bytes) -> Transcript: ...
+    async def transcribe(
+        self, audio: bytes, language: Language | None = None
+    ) -> Transcript: ...
     async def synthesize(self, text: str, language: Language) -> bytes: ...
 
 
@@ -190,12 +192,18 @@ class SarvamProvider:
             )
         return response.content
 
-    async def transcribe(self, audio: bytes) -> Transcript:
+    async def transcribe(
+        self, audio: bytes, language: Language | None = None
+    ) -> Transcript:
         raw = await self.post(
             "speech-to-text",
             self.stt,
             files={"file": ("clip.wav", audio, "audio/wav")},
-            data={"model": "saaras:v4", "mode": "codemix", "language_code": "unknown"},
+            data={
+                "model": "saaras:v4",
+                "mode": "transcribe" if language == "en-IN" else "codemix",
+                "language_code": language or "unknown",
+            },
         )
         try:
             result = Transcript.model_validate_json(raw)

@@ -9,3 +9,7 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 .coverage
+node_modules/
+frontend/dist/
+frontend/playwright-report/
+frontend/test-results/
