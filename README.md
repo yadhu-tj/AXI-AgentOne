@@ -1,7 +1,6 @@
 # Workforce ERP
 
-Workforce ERP is a single-organization ERP with a FastAPI backend and PostgreSQL.
-The backend foundation includes the first database migration and health endpoints.
+Workforce ERP is a single-organization ERP with a React frontend, FastAPI, and PostgreSQL.
 See the [implementation plan](PROJECT%20.md%20Doc/07_implementation_plan_v1.1.md) for milestone scope.
 
 ## Local setup
@@ -31,6 +30,35 @@ docker compose up -d --wait postgres
 
 `GET /health/live` checks the API process. `GET /health/ready` uses runtime
 credentials to query the migrated schema and returns 503 when the check fails.
+
+### Frontend
+
+Install Node.js 24. With FastAPI running on port 8000, open a second terminal
+at the repository root and run:
+
+```powershell
+Set-Location frontend
+npm ci
+npm run dev
+```
+
+Open [the local workspace](http://localhost:3000) and sign in with your first
+administrator account. Keep `AUTH_ORIGIN=http://localhost:3000` in
+`backend/.env` for local testing. If FastAPI uses a different address, set
+`AXI_BACKEND_URL` in the frontend terminal before starting Vite.
+
+From `frontend`, run the frontend checks with:
+
+```powershell
+npm test
+npm run build
+npx playwright install chromium
+npm run test:browser
+```
+
+The browser suite uses fixture API responses and simulated audio. It checks
+sign-in, session recovery, role navigation, the board, report retry, WAV
+dictation and button confirmation when microphone permission is denied.
 
 Docker runs `backend/scripts/init.sql` on the first startup of an empty data
 volume. To provision a native PostgreSQL database or an existing Compose
@@ -246,5 +274,31 @@ Rejection accepts “Reject assignment”, “അസൈൻമെന്റ് വ
 “Assignment cancel ചെയ്യൂ”. Each submitted challenge is single-use.
 Keep the button available for unrecognized speech, provider failures,
 or expired challenges. Voice confirmation requires supervision and a
-signed-in administrator. Microphone and playback controls belong to the
-frontend milestone.
+signed-in administrator.
+
+### Supervised browser voice check
+
+Use fictional projects and tasks. Start the backend with AXI and the required
+voice controls enabled, then sign in as an administrator at `localhost:3000`.
+
+Open a conversation and select **Start live voice**. Choose **English** for
+short English phrases or **Malayalam + English** for mixed speech before
+starting. Say a phrase and pause. AXI mutes the microphone while it prepares and plays
+its reply. When playback finishes, the mic reopens for your next question. Select **End live voice** to release the microphone.
+Voice turns are sent after a pause or when one turn reaches the capture limit.
+If a pause leaves AXI listening, use **Send voice now**. The mic level meter
+shows whether Chrome is receiving input.
+
+1. In **AXI assistant**, use **Dictate message** to record a Malayalam request
+   and a mixed Malayalam-English request. Check that the transcript appears
+   in the message field for review before sending it.
+2. On an assistant reply, play it in Malayalam and English. Check audio playback
+   and verify the browser microphone indicator clears after stopping recording.
+3. Ask AXI for separate assignment proposals on different tasks. For each,
+   play the proposal reply, choose **Confirm by voice**, and record one of the
+   confirmation phrases above. Check the proposal status and task assignee.
+4. Deny microphone permission or let a challenge expire. Verify the pending
+   proposal is still actionable with **Confirm** or **Reject**.
+
+The PostgreSQL suite covers one-time challenges and competing confirmations.
+The supervised check exercises the microphone, speaker, and live speech provider.
