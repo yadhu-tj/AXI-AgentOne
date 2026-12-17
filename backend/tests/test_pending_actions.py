@@ -1399,3 +1399,47 @@ async def test_native_failure_and_unbound_references(pending_api):
                 PendingAction.session_id == UUID(chat.split("/")[-1])
             )
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_local_turns_have_independent_finite_budget(pending_api):
+    client, _, settings, (admin, *_), _, _ = pending_api
+    agent = client._transport.app.state.axi
+    settings.axi_local_turns_per_minute = 5
+    path = await new_session(client, admin)
+
+    async def ask():
+        return await client.post(
+            f"{path}/messages",
+            headers=admin,
+            json={"content": "All the active projects."},
+        )
+
+    for _ in range(5):
+        assert (await ask()).status_code == 201
+    assert (await ask()).json()["error"]["code"] == "AXI_LOCAL_TURN_LIMIT"
+    assert not agent.turns and not agent.provider_calls
+    agent.provider = Script("Which project?")
+    assert (await ask()).status_code == 201
+    assert len(agent.turns) == len(agent.provider_calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_provider_turn_limit_still_allows_local_fallback(pending_api):
+    client, _, settings, (admin, *_), _, _ = pending_api
+    agent = client._transport.app.state.axi
+    settings.axi_turns_per_minute = 1
+    agent.provider = Script("Which task?")
+    path = await new_session(client, admin)
+
+    async def ask(prompt):
+        return await client.post(
+            f"{path}/messages", headers=admin, json={"content": prompt}
+        )
+
+    assert (await ask("Help")).status_code == 201
+    assert "Pending Project" in (await ask("All the active projects.")).text
+    assert (await ask("Help")).json()["error"]["code"] == "AXI_TURN_LIMIT"
+    assert len(agent.provider_calls) == 1

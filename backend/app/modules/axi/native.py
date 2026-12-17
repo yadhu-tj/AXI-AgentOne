@@ -214,6 +214,7 @@ class NativeTurn:
         self.bound = dict.fromkeys(display.shown_employee_ids, display.focus_task_id)
         self.order = []
         self.changed = False
+        self.keep_context = True
         self.draft_blocked = False
         self.employee_search = None
         self.task_search = None
@@ -243,7 +244,13 @@ class NativeTurn:
             text += "\n" + "\n".join(
                 f"{i}. {name}" for i, name in enumerate(self.order, 1)
             )
-        display = self.display if self.changed else Display()
+        compatible = (
+            used
+            and used <= {"get_workload", "get_report"}
+            and self.keep_context
+            and not self.draft_blocked
+        )
+        display = self.display if self.changed or compatible else Display()
         if not used and not self.draft_blocked:
             for kind, choices in (
                 ("employee", self.display.shown_employee_ids),
@@ -383,6 +390,12 @@ class NativeTurn:
             self.changed = True
             self.order = [r.full_name for r in rows]
             return result
+        if isinstance(args, (Workload, Report)):
+            if project and project != self.display.project_id:
+                self.keep_context = False
+                self.display = Display(shown_project_ids=[project], project_id=project)
+            if person and person not in self.display.shown_employee_ids:
+                self.keep_context = False
         if isinstance(args, Workload):
             if person:
                 return compact(
@@ -397,11 +410,25 @@ class NativeTurn:
         if args.kind == "organization":
             return compact(await reports.organization_report(actor, session))
         if args.kind == "daily":
-            return signals(
-                await reads.get_daily_overview(
-                    session, actor, args.date, project_id=project
-                )
+            daily = await reads.get_daily_overview(
+                session, actor, args.date, project_id=project
             )
+            result = signals(daily)
+            # An initial briefing supplies a single, deduplicated ordinal list.
+            # A side report must not replace a task already under discussion.
+            if not self.display.shown_task_ids:
+                tasks = {}
+                for key in ("overdue", "due_today", "unassigned"):
+                    for row, item in zip(
+                        getattr(daily, key).examples, result[key]["examples"]
+                    ):
+                        tasks[row.id] = row.title
+                        item["ref"] = self.bind("T", row.id)
+                if tasks:
+                    self.display = Display.tasks(list(tasks), project)
+                    self.order = list(tasks.values())
+                    self.changed = True
+            return result
         period = reports.ReportPeriod(args.start, args.end)
         if args.kind == "leave":
             return compact(

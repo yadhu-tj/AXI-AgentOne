@@ -399,7 +399,6 @@ async def send(
                 for message in reversed(recent)
                 if now - message.created_at < TTL
             ]
-        agent.reserve_turn(actor)
         try:
             result = await agent.answer(database, actor, history, body.content, display)
         except TimeoutError:
