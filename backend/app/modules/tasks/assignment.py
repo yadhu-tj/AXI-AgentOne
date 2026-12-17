@@ -4,12 +4,11 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
-from app.modules.capacity.service import ZERO, calculate_week, week_end, week_start
-from app.modules.leave.models import LeaveRequest
+from app.modules.capacity.service import team_capacities, week_start
 from app.modules.projects.models import ProjectMember
 from app.modules.tasks.models import Task, TaskAssignmentHistory
 from app.modules.workforce.models import Employee, EmployeeSkill
@@ -40,7 +39,6 @@ async def evaluate(
         return []
     ids = [employee.id for employee in employees]
     monday = week_start(due_date)
-    sunday = week_end(monday)
     members = set(
         await session.scalars(
             select(ProjectMember.employee_id).where(
@@ -59,34 +57,13 @@ async def evaluate(
         )
         for employee_id, skill_id in rows:
             skills[employee_id].add(skill_id)
-    leaves = defaultdict(list)
-    for leave in await session.scalars(
-        select(LeaveRequest).where(
-            LeaveRequest.employee_id.in_(ids),
-            LeaveRequest.status == "APPROVED",
-            LeaveRequest.start_date <= sunday,
-            LeaveRequest.end_date >= monday,
-        )
-    ):
-        leaves[leave.employee_id].append(leave)
-    totals = dict(
-        (
-            await session.execute(
-                select(Task.assigned_employee_id, func.sum(Task.estimated_hours))
-                .where(
-                    Task.id != task.id,
-                    Task.assigned_employee_id.in_(ids),
-                    Task.status != "CANCELLED",
-                    Task.due_date.between(monday, sunday),
-                )
-                .group_by(Task.assigned_employee_id)
-            )
-        ).all()
+    capacities = await team_capacities(
+        session, employees, monday, exclude_task_id=task.id
     )
     candidates = []
     for employee in employees:
-        assigned = totals.get(employee.id, ZERO)
-        capacity = calculate_week(employee, monday, leaves[employee.id], assigned)
+        capacity = capacities[employee.id]
+        assigned = capacity.allocated_hours
         missing = sorted(required - skills[employee.id])
         member = employee.id in members
         reasons = []

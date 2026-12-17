@@ -36,7 +36,7 @@ export function Empty({ children }) {
 }
 
 export function Result({ state, children }) {
-  if (state.loading) return <div className="loading" role="status">Loading…</div>;
+  if (state.loading) return <div className="loading" role="status"><span className="loading-orbital" aria-hidden="true" /><span>Loading…</span></div>;
   if (state.error) return <Issue error={state.error} retry={state.reload} />;
   return children(state.data);
 }
@@ -63,13 +63,29 @@ export function Form({ onSave, children, label = "Save", onCancel }) {
   return <form className="form" onSubmit={async (event) => {
     event.preventDefault();
     if (busy) return;
-    const data = Object.fromEntries(new FormData(event.currentTarget));
+    const fields = new FormData(event.currentTarget);
     setBusy(true);
     setError(null);
-    try { await onSave(data); } catch (failure) { setError(failure); }
+    try { await onSave(Object.fromEntries(fields), fields); } catch (failure) { setError(failure); }
     finally { setBusy(false); }
   }}>
     {children}<Issue error={error} />
     <div className="form-actions"><button className="primary" disabled={busy}>{busy ? "Saving…" : label}</button>{onCancel && <button type="button" className="secondary" onClick={onCancel}>Cancel</button>}</div>
   </form>;
+}
+
+export function SkillChoices({ skills, selected = [], legend = "Skills" }) {
+  return <fieldset className="skill-choices"><legend>{legend}</legend>
+    {skills.length ? skills.map((skill) => <label key={skill.id}>
+      <input type="checkbox" name="skill_ids" value={skill.id} defaultChecked={selected.includes(skill.id)} /><span>{skill.name}</span>
+    </label>) : <p className="muted">No skills in the catalog yet.</p>}
+  </fieldset>;
+}
+
+export function Pagination({ offset, size, count, hasNext, onChange }) {
+  return <div className="pagination">
+    <span>{count ? `Showing ${offset + 1}–${offset + count}` : "No matches"}</span>
+    <button type="button" className="secondary" disabled={offset === 0} onClick={() => onChange(offset - size)}>Previous</button>
+    <button type="button" className="secondary" disabled={!hasNext} onClick={() => onChange(offset + size)}>Next</button>
+  </div>;
 }

@@ -3,18 +3,20 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
-from pydantic import BaseModel, ConfigDict, StringConstraints
-from sqlalchemy import select
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from sqlalchemy import delete, select
 
 from app.core.errors import AppError
 from app.core.unit_of_work import retry_transaction
 from app.modules.audit.models import AuditLog
+from app.modules.axi.memory import TTL, Display, TurnResult, load_display, store_display
 from app.modules.axi.models import AxiMessage, AxiSession
 from app.modules.axi.service import (
     AXI_SWITCH,
     TextAgent,
     authorize_reasoning,
     runtime_enabled,
+    task_reference,
 )
 from app.modules.axi.sessions import (
     append_turn,
@@ -28,13 +30,16 @@ from app.modules.pending_actions.schemas import (
     ActionType,
     AssignmentProposal,
     PendingActionView,
+    natural_proposal_command,
     proposal_command,
     request_key_required,
 )
 from app.modules.pending_actions.service import (
     close_session_proposal,
     existing_proposal,
+    infer_assignment_type,
     prepare_proposal,
+    resolve_assignment_names,
     resolve_codes,
     view,
 )
@@ -68,6 +73,7 @@ class TurnCreate(BaseModel):
     content: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
     ]
+    expected_sequence: Annotated[int, Field(ge=0, strict=True)] | None = None
     client_request_id: UUID | None = None
     proposal: AssignmentProposal | None = None
 
@@ -100,6 +106,7 @@ async def sessions(
         rows = await session.scalars(
             select(AxiSession)
             .where(AxiSession.user_id == actor.user_id)
+            .where(AxiSession.deleted_at.is_(None))
             .order_by(AxiSession.last_activity_at.desc(), AxiSession.id)
             .offset(offset)
             .limit(limit)
@@ -129,11 +136,43 @@ async def close_session(
     async with mutation(request, actor) as (session, _):
         row = await owned_session(session, session_id, actor, lock=True)
         if row.closed_at is None:
+            store_display(row, 0, None)
             row.closed_at = row.last_activity_at = datetime.now(UTC)
             await close_session_proposal(
                 session, row, actor, UUID(request.state.request_id)
             )
         return SessionView.model_validate(row)
+
+
+@router.delete("/sessions/{session_id}", status_code=204)
+@retry_transaction
+async def delete_session(session_id: UUID, request: Request, actor: Actor) -> None:
+    async with mutation(request, actor) as (session, _):
+        row = await owned_session(
+            session, session_id, actor, lock=True, include_deleted=True
+        )
+        if row.deleted_at is not None:
+            return
+        now = datetime.now(UTC)
+        await close_session_proposal(
+            session, row, actor, UUID(request.state.request_id)
+        )
+        row.deleted_at = now
+        row.closed_at = row.closed_at or now
+        row.title = None
+        row.context = {}
+        row.preferred_language = None
+        await session.execute(delete(AxiMessage).where(AxiMessage.session_id == row.id))
+        session.add(
+            AuditLog(
+                actor_user_id=actor.user_id,
+                action="AXI_CHAT_DELETED",
+                entity_type="axi_session",
+                entity_id=row.id,
+                source="MANUAL",
+                request_id=UUID(request.state.request_id),
+            )
+        )
 
 
 @router.get("/sessions/{session_id}/messages")
@@ -164,8 +203,7 @@ async def persist_turn(
     session_id: UUID,
     last: int,
     prompt: str,
-    answer: str,
-    tools: list[str],
+    result: TurnResult,
 ) -> MessageView:
     async with mutation(request, actor) as (session, _):
         await authorize_reasoning(session, actor)
@@ -179,7 +217,13 @@ async def persist_turn(
                 retryable=True,
             )
         assistant = await append_turn(
-            session, row, last, prompt, answer, {"reports": tools}
+            session,
+            row,
+            last,
+            prompt,
+            result.answer,
+            {"reports": result.reports},
+            result.display,
         )
         return MessageView.model_validate(assistant)
 
@@ -191,6 +235,7 @@ async def send_proposal(
     request: Request,
     actor: Actor,
     command: tuple[ActionType, str, str] | None,
+    natural: tuple[str, str] | None = None,
 ) -> ProposalTurnView:
     if body.client_request_id is None:
         raise request_key_required()
@@ -203,6 +248,20 @@ async def send_proposal(
                 spec.action_type,
                 spec.task_id,
                 spec.employee_id,
+            )
+        elif natural is not None:
+            # Never feed a pronoun to name search (e.g. a real task containing "IT").
+            title, person = natural
+            implicit, _ = task_reference(title.casefold(), Display())
+            if implicit or person.casefold() in {"her", "him", "them", "that person"}:
+                raise AppError(
+                    422,
+                    "AXI_ASSIGNMENT_CLARIFICATION",
+                    "Please give the task title and employee name for the draft.",
+                )
+            task_id, employee_id = await resolve_assignment_names(session, *natural)
+            action_type = await infer_assignment_type(
+                session, row, body.client_request_id, task_id, employee_id
             )
         else:
             assert command is not None
@@ -221,6 +280,16 @@ async def send_proposal(
             request_id,
         )
         if result is None:
+            if (
+                body.expected_sequence is not None
+                and await last_sequence(session, row.id) != body.expected_sequence
+            ):
+                raise AppError(
+                    409,
+                    "AXI_SESSION_CHANGED",
+                    "Review the latest messages before retrying.",
+                    retryable=True,
+                )
             if not request.app.state.settings.axi_enabled:
                 raise AppError(503, "AXI_DISABLED", "AXI is disabled.")
             await authorize_reasoning(session, actor)
@@ -248,21 +317,26 @@ async def send(
 ) -> ProposalTurnView | MessageView:
     enforce_role(actor, "ADMIN")
     command = proposal_command(body.content)
+    natural = (
+        natural_proposal_command(body.content)
+        if command is None and body.proposal is None
+        else None
+    )
     if body.proposal is not None and command is not None:
         raise AppError(
             422,
             "AMBIGUOUS_PROPOSAL_INPUT",
             "Submit either the command or the structured proposal.",
         )
-    if command is not None or body.proposal is not None:
-        return await send_proposal(session_id, body, request, actor, command)
+    if command is not None or natural is not None or body.proposal is not None:
+        return await send_proposal(session_id, body, request, actor, command, natural)
     database = request.app.state.database
     agent: TextAgent = request.app.state.axi
     async with database.sessions() as session:
         await authorize_reasoning(session, actor)
         row = await owned_session(session, session_id, actor)
         require_open(row)
-    if not agent.settings.axi_enabled or agent.provider is None:
+    if not agent.settings.axi_enabled:
         raise AppError(
             503, "AXI_DISABLED", "AXI is disabled or the text provider is unavailable."
         )
@@ -283,13 +357,23 @@ async def send(
                 )
             )
             last = recent[0].sequence_number if recent else 0
+            if body.expected_sequence is not None and body.expected_sequence != last:
+                raise AppError(
+                    409,
+                    "AXI_SESSION_CHANGED",
+                    "The conversation changed. Review the latest messages before retrying.",
+                    retryable=True,
+                )
+            now = datetime.now(UTC)
+            display = load_display(row, last, now)
             history = [
                 {"role": message.role.lower(), "content": message.content[:1000]}
                 for message in reversed(recent)
+                if now - message.created_at < TTL
             ]
         agent.reserve_turn(actor)
         try:
-            answer, reports = await agent.answer(database, actor, history, body.content)
+            result = await agent.answer(database, actor, history, body.content, display)
         except TimeoutError:
             raise AppError(
                 504,
@@ -298,7 +382,7 @@ async def send(
                 retryable=True,
             ) from None
         return await persist_turn(
-            request, actor, session_id, last, body.content, answer, reports
+            request, actor, session_id, last, body.content, result
         )
 
 

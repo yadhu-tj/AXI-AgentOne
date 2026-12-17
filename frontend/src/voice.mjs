@@ -24,7 +24,7 @@ export function encodeWav(samples, inputRate) {
   return new Blob([bytes], { type: "audio/wav" });
 }
 
-export function openRecorder(stream, onFrame) {
+export function openRecorder(stream, onFrame, onLevel) {
   const context = new AudioContext();
   const source = context.createMediaStreamSource(stream);
   let processor;
@@ -35,6 +35,11 @@ export function openRecorder(stream, onFrame) {
     if (stopped) return;
     processor = new AudioWorkletNode(context, "microphone-capture", { channelCount: 1, channelCountMode: "explicit" });
     processor.port.onmessage = ({ data }) => {
+      if (onLevel) {
+        let power = 0;
+        for (let i = 0; i < data.length; i++) power += data[i] * data[i];
+        onLevel(Math.sqrt(power / data.length));
+      }
       if (onFrame) onFrame(data, context.sampleRate);
       else chunks.push(data);
     };

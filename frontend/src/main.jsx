@@ -1,13 +1,14 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Activity, BarChart3, BriefcaseBusiness, LayoutGrid, LogOut, Sparkles, UserRound } from "lucide-react";
-import { api, post, restore, signIn, signOut } from "./api";
+import { api, post, query, restore, signIn, signOut } from "./api";
 import { Axi } from "./axi";
 import { Projects } from "./projects";
 import { Dashboard, Reports } from "./reports";
 import { Leave, Workforce } from "./workforce";
 import { Badge, Form, Heading, Issue, Panel, Result, title, useLoad } from "./ui";
 import "./styles.css";
+import "./workspace.css";
 
 const pages = [
   ["overview", "Overview", LayoutGrid], ["projects", "Projects", BriefcaseBusiness],
@@ -15,19 +16,19 @@ const pages = [
   ["workforce", "Workforce", UserRound], ["axi", "AXI assistant", Sparkles],
 ];
 
-function Brand() {
-  return <div className="brand"><span className="brand-icon"><Activity size={23} /></span><div><strong>AXI</strong><small>Workforce</small></div></div>;
+function Brand({ subtitle = "Operations ERP" }) {
+  return <div className="brand"><span className="brand-icon" aria-hidden="true">A</span><div><strong>AXI Workforce</strong><small>{subtitle}</small></div></div>;
 }
 
 function SignIn({ onSignIn, notice }) {
-  return <main className="entrance"><div className="signin-panel"><Brand />
+  return <main className="entrance"><div className="signin-stack"><Brand subtitle="Operations & Resource Planning" /><div className="signin-panel">
     <h1>Sign in to your workspace</h1><p>Use your workforce account to continue.</p>
     {notice && <p className="notice" role="status">{notice}</p>}
     <Form label="Sign in" onSave={async (body) => onSignIn(await signIn(body))}>
-      <label>Email<input name="email" type="email" required autoComplete="username" /></label>
-      <label>Password<input name="password" type="password" required autoComplete="current-password" /></label>
+      <label>Email<input name="email" type="email" required autoComplete="username" placeholder="name@axiworkforce.io" /></label>
+      <label>Password<input name="password" type="password" required autoComplete="current-password" placeholder="Minimum 12 characters" /></label>
     </Form>
-  </div></main>;
+  </div></div></main>;
 }
 
 function Account({ actor }) {
@@ -40,6 +41,7 @@ function App() {
   const [page, setPage] = useState(location.hash.slice(1) || "overview");
   const [notice, setNotice] = useState(null);
   const [error, setError] = useState(null);
+  const main = useRef(null);
   useEffect(() => {
     let mounted = true;
     restore().then((user) => { if (mounted) setActor(user); }).catch((failure) => {
@@ -53,7 +55,12 @@ function App() {
     window.addEventListener("axi-session-expired", expired);
     return () => { mounted = false; window.removeEventListener("hashchange", change); window.removeEventListener("axi-session-expired", expired); };
   }, []);
-  const navigate = (next) => { location.hash = next; setPage(next); };
+  const navigate = (next, filters = {}) => {
+    const params = query(filters);
+    const destination = params ? `${next}?${params}` : next;
+    location.hash = destination;
+    setPage(destination);
+  };
   if (actor === undefined) return <div className="entrance" role="status">Opening workspace…</div>;
   if (!actor) return <SignIn notice={notice} onSignIn={(user) => { setNotice(null); setError(null); setActor(user); navigate("overview"); }} />;
   if (actor.must_change_password) return <main className="entrance"><div className="signin-panel"><Brand /><h1>Change your password</h1>
@@ -65,8 +72,11 @@ function App() {
       <label>New password<input type="password" name="new_password" autoComplete="new-password" minLength={12} required /></label>
     </Form></div></main>;
   const visible = pages.filter(([key]) => !["axi", "workforce"].includes(key) || actor.role === "ADMIN");
-  const route = visible.some(([key]) => key === page) || page === "account" ? page : "overview";
+  const [section, search] = page.split("?", 2);
+  const params = new URLSearchParams(search);
+  const route = visible.some(([key]) => key === section) || section === "account" ? section : "overview";
   return <div className="shell">
+    <button className="skip-link" onClick={() => main.current?.focus()}>Skip to content</button>
     <aside className="sidebar"><Brand /><nav aria-label="Workspace">
       <span className="nav-label">Workspace</span>
       {visible.map(([key, label, Icon]) => <a key={key} href={`#${key}`} aria-current={route === key ? "page" : undefined}><Icon size={19} />{label}</a>)}
@@ -75,11 +85,11 @@ function App() {
       try { await signOut(); setActor(null); }
       catch (failure) { setError(failure); }
     }}><LogOut size={17} /> Sign out</button></div></aside>
-    <main className="workspace">
-      <div className="topbar"><span>AXI Workspace</span><span className="role-chip"><span className="avatar">{actor.role.slice(0, 1)}</span>{title(actor.role)}</span></div>
-      <div className="page-content"><Issue error={error} />
+    <main className="workspace" ref={main} tabIndex={-1}>
+      <div className="topbar"><span className="role-chip"><span className="avatar" aria-hidden="true">{actor.role.slice(0, 1)}</span>{title(actor.role)}</span></div>
+      <div className="page-content" data-route={route}><Issue error={error} />
         {route === "overview" && <Dashboard actor={actor} navigate={navigate} />}
-        {route === "projects" && <Projects actor={actor} />}
+        {route === "projects" && <Projects actor={actor} projectId={params.get("project")} taskId={params.get("task")} navigate={navigate} />}
         {route === "reports" && <Reports actor={actor} />}
         {route === "leave" && <Leave actor={actor} />}
         {route === "workforce" && <Workforce />}

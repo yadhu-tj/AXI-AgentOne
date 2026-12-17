@@ -7,9 +7,11 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.calendar import IST
 from app.core.errors import AppError
 from app.modules.audit.models import AuditLog
 from app.modules.audit.service import record_change
+from app.modules.axi.memory import Display
 from app.modules.axi.models import AxiMessage, AxiSession
 from app.modules.axi.sessions import (
     append_turn,
@@ -17,6 +19,7 @@ from app.modules.axi.sessions import (
     owned_session,
     require_open,
 )
+from app.modules.capacity.service import week_start
 from app.modules.identity.security import ActorContext
 from app.modules.pending_actions.models import PendingAction
 from app.modules.pending_actions.schemas import (
@@ -27,7 +30,8 @@ from app.modules.pending_actions.schemas import (
     PendingActionView,
 )
 from app.modules.projects.membership import activate_membership
-from app.modules.projects.models import Project
+from app.modules.projects.models import Project, ProjectMember
+from app.modules.search import match_reference
 from app.modules.tasks.assignment import (
     Candidate,
     evaluate,
@@ -127,6 +131,12 @@ async def inspect_target(
     ):
         raise AppError(
             409, "TASK_CHANGED", "The task changed. Create another proposal."
+        )
+    if task.due_date < week_start(datetime.now(IST).date()):
+        raise AppError(
+            409,
+            "PAST_DUE_WEEK",
+            "Update the deadline before assigning work from a past week.",
         )
     (candidate,) = await evaluate(
         session, [employee], task, task.due_date, task.estimated_hours, set(skills)
@@ -245,6 +255,59 @@ async def resolve_codes(
     if employee_id is None:
         raise AppError(404, "EMPLOYEE_NOT_FOUND", "Employee code not found.")
     return task_id, employee_id
+
+
+async def resolve_assignment_names(
+    session: AsyncSession, task: str, employee: str
+) -> tuple[UUID, UUID]:
+    async def resolve(model, name, code, fragment, label):
+        search = fragment.removeprefix("the ") if label == "task" else fragment
+        matches = list(
+            await session.scalars(
+                select(model.id).where(match_reference(name, code, search)).limit(2)
+            )
+        )
+        if len(matches) != 1:
+            message = (
+                f"{label.title()} was not found."
+                if not matches
+                else f"More than one {label} matches. Use its full name or code."
+            )
+            raise AppError(
+                422,
+                "AXI_ASSIGNMENT_CLARIFICATION",
+                f"{message} You can also use Draft assignment to choose it.",
+            )
+        return matches[0]
+
+    return (
+        await resolve(Task, Task.title, Task.task_code, task, "task"),
+        await resolve(
+            Employee, Employee.full_name, Employee.employee_code, employee, "employee"
+        ),
+    )
+
+
+async def infer_assignment_type(
+    session, row, request_id, task_id, employee_id
+) -> ActionType:
+    previous = await session.scalar(
+        select(PendingAction.action_type).where(
+            PendingAction.session_id == row.id,
+            PendingAction.client_request_id == request_id,
+        )
+    )
+    if previous is not None:
+        return previous
+    membership = await session.scalar(
+        select(ProjectMember.is_active)
+        .join(Task, Task.project_id == ProjectMember.project_id)
+        .where(
+            Task.id == task_id,
+            ProjectMember.employee_id == employee_id,
+        )
+    )
+    return "ASSIGN_TASK" if membership else "ADD_MEMBER_AND_ASSIGN_TASK"
 
 
 async def existing_proposal(
@@ -378,6 +441,7 @@ async def prepare_proposal(
         f"Proposal ready. {operation} {snapshot.task_code} to {snapshot.employee_name} "
         f"({snapshot.employee_code}). Review the proposal and confirm to apply it.",
         {"pending_action_id": str(action.id)},
+        Display.tasks((task_id,), snapshot.project_id).candidates((employee_id,)),
     )
     return message, action
 

@@ -1,7 +1,9 @@
 # Workforce & Agentic ERP — Implementation Plan V1.1
 
-**Status:** Final planning baseline for implementation; verification pending  
-**Revision:** 1.1 — PostgreSQL role initialization added; supersedes V1.0  
+**Status:** Phase 9 published on `working`. Phase 10 is planned.
+
+**Revision:** 1.1 with the Phase 10 polish update of 8 December 2026
+
 **Assistant:** AXI  
 **Date:** 30 November 2026
 
@@ -51,7 +53,7 @@ Server-derived ActorContext and current database role/session govern every prote
 | 07 Pending Action Engine | Proposals, button confirmation, deduplication, atomic execution and recovery | No unauthorized mutation; concurrent confirmation executes once |
 | 08 AXI Voice | Sarvam STT/TTS, Malayalam, challenge and microphone lifecycle | Tested phrases, replay rejection, text fallback and supervised device rehearsal |
 | 09 Frontend | ERP dashboard, Kanban, AXI chat/voice and structured report components | Browser workflows and error recovery verified |
-| 10 Deployment & Final Verification | Hosting, secrets, CI, backup restore, security and demo rehearsal | Release gates pass; documented limitations and recovery procedure |
+| 10 Project Polish | Local demo setup, workflow usability, ERP correctness, AXI answer quality, and regression checks | Core demo workflows pass locally, blocking defects are resolved, and remaining limitations are documented |
 
 Testing, security and API contract design are continuous. Milestone 06 does not expose proposal tools until milestone 07 is ready. Audit infrastructure precedes audited business mutations; capacity precedes assignment. These ordering refinements avoid duplicate implementation.
 
@@ -122,4 +124,20 @@ Proposed targets: 80% overall backend line coverage, 90% curated AXI task succes
 
 Finalize endpoint-specific request deduplication, CSRF/cookie deployment configuration, exact dependency versions, historical time-log correction permissions, voice audio formats and tested phrase variants, hosting and extension support during relevant milestones. Keep unresolved decisions visible in ADRs rather than silently inventing policy. Free-tier quotas and hosting limits can change. No architecture review establishes production security or race freedom without tests.
 
-Next action: begin Milestone 01 in a fresh repository. Local coding tool choice remains for the user to confirm. This document is a planning baseline, not evidence of completed development.
+## 9. Phase 10 — Project Polish
+
+Deployment is deferred until explicitly requested. Phase 10 uses the local workspace and fictional data. Keep the current demo voice behavior and free-tier usage. Mid-reply interruption tuning, rate-limit changes, and additional microphone or language testing remain deferred. Use automated voice checks to catch regressions.
+
+| Subphase | Work | Done when |
+|---|---|---|
+| **10.1 Local demo baseline** | Make the fictional demo data reproducible. Record the expected counts and write a repeatable walkthrough from sign-in through a project, a report, and AXI. Log issues with steps to reproduce and expected behavior. | A fresh local demo database can reproduce the same walkthrough and totals without touching existing data. |
+| **10.2 Frontend and workflow usability** | Walk the admin, team lead, and employee views. Polish navigation, project and task forms, Kanban, and reports. Review keyboard use, narrow layouts, loading, empty states, and failed-request feedback. | Each role can finish its main workflows and understand errors and next actions. |
+| **10.3 ERP correctness and consistency** | Reconcile dashboard totals, reports, and task boards using the same fixtures. Check project and task transitions, assignment capacity, role scope, and retry behavior. Fix confirmed discrepancies with focused tests. | Totals agree across screens, protected actions respect role scope, and retries preserve a single assignment and audit outcome. |
+| **10.4 AXI answer and approval polish** | Check answers against known demo values. Polish wording, clarification for ambiguous requests, proposal summaries, and feedback when a provider is unavailable. Run repeatable checks with fake providers. | AXI returns grounded answers, asks for missing details when needed, and applies assignments only after explicit approval. |
+| **10.5 Regression and local rehearsal** | Run the backend suite against PostgreSQL, frontend unit and browser tests, and a production build smoke test. Rehearse the demo locally. Record coverage, failures, and deferred issues. | The main demo walkthrough and regression suite pass, and each remaining issue has a documented disposition. |
+
+**10.1 baseline verified.** The local seed ran twice against a fresh database with the same totals. The production build displayed the expected report, and a guided AXI proposal updated the project board after approval. Use the [local demo walkthrough](../README.md#local-demo-walkthrough) to reproduce the baseline.
+
+For **10.2**, give live voice a dedicated AXI interface with a microphone-responsive signal, clear listening and playback states, and a consistent way to end the session. Keep the transcript and assignment proposals available. Use a restrained visual system across the workspace and preserve familiar controls for everyday ERP work.
+
+**Review follow-up.** Separate destructive actions from status updates, make queue filtering and pagination explicit, and keep member search within the viewer’s role scope. Rehearse the skill-based assignment with the [local demo browser check](../README.md#frontend-checks) against disposable PostgreSQL. This demo path works with button approval and no paid provider calls.

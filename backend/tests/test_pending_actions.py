@@ -12,6 +12,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
+from app.core.calendar import IST
 from app.core.config import Settings
 from app.core.database import Database
 from app.core.errors import AppError
@@ -106,7 +107,7 @@ async def pending_api(fake_speech):
     ]
     users = [uuid4() for _ in range(3)]
     now = datetime.now(UTC)
-    today = now.date()
+    today = now.astimezone(IST).date()
     suffix = str(task_id.int % 10**12).zfill(12)
     headers = []
     try:
@@ -243,7 +244,7 @@ async def pending_api(fake_speech):
                         TaskAssignmentHistory.task_id == task_id
                     )
                 )
-                await session.execute(delete(Task).where(Task.id == task_id))
+                await session.execute(delete(Task).where(Task.project_id == project_id))
                 await session.execute(
                     delete(ProjectMember).where(ProjectMember.project_id == project_id)
                 )
@@ -265,10 +266,272 @@ async def pending_api(fake_speech):
             await cleanup.engine.dispose()
 
 
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_axi_shared_candidate_reads(pending_api):
+    from app.modules.axi.reads import (
+        evaluate_candidates,
+        search_employees,
+        search_projects,
+        search_tasks,
+    )
+    from app.modules.capacity.service import week_start
+    from app.modules.identity.security import ActorContext
+
+    client, db, _, (admin, _, _, _), (task_id, employee_id, project_id), _ = pending_api
+    actor = ActorContext(uuid4(), uuid4(), "ADMIN", None, False)
+    today = datetime.now(IST).date()
+    async with db.sessions.begin() as session:
+        task = await session.get(Task, task_id)
+        task.due_date = today
+        task.estimated_hours = 4
+        person = await session.get(Employee, employee_id)
+        person.weekly_capacity_hours = 3
+        person.full_name = "Asha Menon"
+        lead = await session.scalar(
+            select(Employee).where(Employee.full_name == "Project Lead")
+        )
+        lead.full_name = "Asha Rao"
+    async with db.reporting_sessions.begin() as session:
+        assert (await search_employees(session, actor, "ASHA"))[0] == 2
+        assert (await search_employees(session, actor, "menon Asha"))[1][
+            0
+        ].id == employee_id
+        assert (await search_employees(session, actor, "Don Binoy"))[0] == 0
+        assert (await search_employees(session, actor, "%"))[0] == 0
+        assert (await search_projects(session, actor, "Project PENDING"))[1][
+            0
+        ].id == project_id
+        assert (
+            await search_tasks(
+                session, actor, "task pending", unassigned=True, start=today, end=today
+            )
+        )[1][0].id == task_id
+        ranked = await evaluate_candidates(session, actor, task_id, as_of=today)
+        assert ranked.eligible_count == 1
+        assert ranked.conditional_count == 0
+        assert ranked.eligible[0].full_name == "Asha Rao"
+        named = await evaluate_candidates(
+            session, actor, task_id, as_of=today, employee_id=employee_id
+        )
+        assert named.evaluated.projected_remaining_hours == -1
+        assert named.evaluated.reasons == [
+            "PROJECT_MEMBERSHIP_REQUIRED",
+            "INSUFFICIENT_CAPACITY",
+        ]
+        with pytest.raises(AppError) as error:
+            await evaluate_candidates(
+                session, actor, task_id, as_of=week_start(today) + timedelta(days=7)
+            )
+        assert error.value.code == "PAST_DUE_WEEK"
+        with pytest.raises(AppError) as error:
+            await search_employees(
+                session,
+                ActorContext(uuid4(), uuid4(), "TEAM_LEAD", employee_id, False),
+                "Asha",
+            )
+        assert error.value.status_code == 403
+    board = await client.get(
+        f"/api/projects/{project_id}/tasks/{task_id}/recommendations", headers=admin
+    )
+    assert board.json() == [
+        ranked.eligible[0].model_dump(mode="json"),
+        named.evaluated.model_dump(mode="json"),
+    ]
+    chat = await new_session(client, admin)
+    ambiguous = await client.post(
+        f"{chat}/messages",
+        headers=admin,
+        json={
+            "content": "Assign Pending Task to Asha",
+            "client_request_id": str(uuid4()),
+        },
+    )
+    assert ambiguous.status_code == 422
+    async with db.sessions.begin() as session:
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(PendingAction)
+                .where(PendingAction.session_id == UUID(chat.rsplit("/", 1)[-1]))
+            )
+            == 0
+        )
+
+
 async def new_session(client, admin):
     result = await client.post("/api/axi/sessions", headers=admin, json={})
     assert result.status_code == 201, result.text
     return f"/api/axi/sessions/{result.json()['id']}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_axi_answers_basic_task_questions_without_provider(pending_api):
+    client, _, _, (admin, _, _, _), _, _ = pending_api
+    chat = await new_session(client, admin)
+    prompts = (
+        ("What tasks are open in Pending Project?", "Pending Task"),
+        ("Which tasks are unassigned?", "1 unassigned task."),
+        ("Who is assigned to Pending Task?", "Pending Task is unassigned."),
+        ("How many tasks do we have right now?", "1 task."),
+    )
+    for question, expected in prompts:
+        reply = await client.post(
+            f"{chat}/messages", headers=admin, json={"content": question}
+        )
+        assert reply.status_code == 201, reply.text
+        assert expected in reply.json()["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+@pytest.mark.parametrize(
+    "prompts",
+    [
+        [
+            ("Show me unassigned tasks in Pending Project", "Pending Task"),
+            ("How many open tasks do we have?", "We have 1 open task."),
+            ("What tasks are in Atlantis?", "full name or project code"),
+            ("Who's working on what?", "no open tasks with an owner"),
+        ],
+        [
+            ("What's in review?", "no tasks in review"),
+            ("Which tasks are high priority?", "Pending Task"),
+            ("What’s due tomorrow?", "no tasks due tomorrow"),
+            ("When is Pending Task due?", "due on"),
+        ],
+    ],
+)
+async def test_standup_questions_without_provider(pending_api, prompts):
+    client, _, _, (admin, _, _, _), _, _ = pending_api
+    chat = await new_session(client, admin)
+    for question, expected in prompts:
+        reply = await client.post(
+            f"{chat}/messages", headers=admin, json={"content": question}
+        )
+        assert reply.status_code == 201, reply.text
+        answer = reply.json()["content"]
+        assert expected in answer
+        assert "TSK-" not in answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_standup_deadlines_follow_open_work(pending_api):
+    client, database, _, (admin, _, _, _), (task_id, _, _), _ = pending_api
+    chat = await new_session(client, admin)
+    today = datetime.now(IST).date()
+    for offset, status, question, expected in (
+        (-2, "TO_DO", "What's overdue?", "unassigned and 2 days overdue"),
+        (1, "IN_REVIEW", "What's due tomorrow?", "in review and due tomorrow"),
+        (1, "DONE", "What's due tomorrow?", "There are no tasks due tomorrow."),
+        (-2, "CANCELLED", "What's overdue?", "There are no overdue tasks."),
+    ):
+        async with database.sessions.begin() as session:
+            task = await session.get(Task, task_id)
+            task.due_date = today + timedelta(days=offset)
+            task.status = status
+            task.completed_at = datetime.now(UTC) if status == "DONE" else None
+        reply = await client.post(
+            f"{chat}/messages", headers=admin, json={"content": question}
+        )
+        assert reply.status_code == 201, reply.text
+        assert expected in reply.json()["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_axi_lists_current_and_active_projects(pending_api):
+    client, _, _, (admin, _, _, _), (_, _, project_id), _ = pending_api
+    chat = await new_session(client, admin)
+    for question in (
+        "What is our projects list currently?",
+        "Yeah, all the list of projects.",
+        "All the active projects.",
+    ):
+        result = await client.post(
+            f"{chat}/messages", headers=admin, json={"content": question}
+        )
+        assert result.status_code == 201, result.text
+        answer = result.json()["content"]
+        assert "Pending Project" in answer
+    hold = await client.put(
+        f"/api/projects/{project_id}/status", headers=admin, json={"status": "ON_HOLD"}
+    )
+    assert hold.status_code == 200, hold.text
+    filtered = await client.post(
+        f"{chat}/messages", headers=admin, json={"content": "All the active projects."}
+    )
+    assert (
+        filtered.status_code == 201
+        and filtered.json()["content"] == "There are no active projects."
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_named_assignment_and_owned_chat_deletion(pending_api):
+    client, db, _, (admin, _, other_admin, employee), (task_id, employee_id, _), _ = (
+        pending_api
+    )
+    chat = await new_session(client, admin)
+    bad = await client.post(
+        f"{chat}/messages",
+        headers=admin,
+        json={
+            "content": "Assign missing task to Pending Employee",
+            "client_request_id": str(uuid4()),
+        },
+    )
+    assert bad.status_code == 422
+    assert bad.json()["error"]["code"] == "AXI_ASSIGNMENT_CLARIFICATION"
+    payload = {
+        "content": "Give the Pending Task to Pending Employee.",
+        "client_request_id": str(uuid4()),
+    }
+    drafted = await client.post(f"{chat}/messages", headers=admin, json=payload)
+    assert drafted.status_code == 201, drafted.text
+    proposal = drafted.json()["pending_action"]
+    assert proposal["action_type"] == "ADD_MEMBER_AND_ASSIGN_TASK"
+    assert (await client.delete(chat, headers=other_admin)).status_code == 404
+    assert (await client.delete(chat, headers=admin)).status_code == 204
+    assert (await client.delete(chat, headers=admin)).status_code == 204
+    assert (await client.get(f"{chat}/messages", headers=admin)).status_code == 404
+    assert (
+        await client.post(
+            f"/api/pending-actions/{proposal['id']}/confirm", headers=admin
+        )
+    ).status_code == 404
+    assert (await client.get("/api/admin/audit", headers=employee)).status_code == 403
+    assert "AXI_CHAT_DELETED" in {
+        row["action"]
+        for row in (await client.get("/api/admin/audit", headers=admin)).json()
+    }
+    session_id = UUID(chat.rsplit("/", 1)[1])
+    async with db.sessions() as session:
+        assert (
+            await session.scalar(
+                select(AxiMessage.id).where(AxiMessage.session_id == session_id)
+            )
+            is None
+        )
+        assert (
+            await session.get(PendingAction, UUID(proposal["id"]))
+        ).status == "REJECTED"
+        assert (await session.get(Task, task_id)).assigned_employee_id is None
+
+    chat = await new_session(client, admin)
+    drafted = await client.post(f"{chat}/messages", headers=admin, json=payload)
+    assert drafted.status_code == 201, drafted.text
+    proposal = drafted.json()["pending_action"]
+    approved = await client.post(
+        f"/api/pending-actions/{proposal['id']}/confirm", headers=admin
+    )
+    assert approved.status_code == 200, approved.text
+    assert (await client.delete(chat, headers=admin)).status_code == 204
+    async with db.sessions() as session:
+        assert (await session.get(Task, task_id)).assigned_employee_id == employee_id
 
 
 @pytest.mark.asyncio
@@ -799,3 +1062,210 @@ async def test_close_and_maintenance_expiration(pending_api):
 )
 def test_ambiguous_or_negated_text_cannot_enable_a_proposal(prompt):
     assert proposal_command(prompt) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_past_week_block_on_draft_and_confirmation(pending_api, monkeypatch):
+    client, db, _, (admin, _, _, _), (task_id, _, _), suffix = pending_api
+    chat = await new_session(client, admin)
+    today = datetime.now(IST).date()
+    async with db.sessions.begin() as session:
+        task = await session.get(Task, task_id)
+        task.due_date = today
+
+    async def draft():
+        return await client.post(
+            f"{chat}/messages",
+            headers=admin,
+            json={
+                "content": f"propose add member and assign TSK-{suffix} to EMP-{suffix}",
+                "client_request_id": str(uuid4()),
+            },
+        )
+
+    proposal = await draft()
+    assert proposal.status_code == 201
+    action_id = proposal.json()["pending_action_id"]
+    # Advance the business week independently from the 15-minute expiry clock.
+    monkeypatch.setattr(pending, "week_start", lambda _: today + timedelta(days=1))
+    answer = await client.post(
+        f"/api/pending-actions/{action_id}/confirm", headers=admin
+    )
+    assert answer.json()["status"] == "FAILED"
+    assert answer.json()["result"]["code"] == "PAST_DUE_WEEK"
+    retry = await draft()
+    assert retry.status_code == 409
+    assert retry.json()["error"]["code"] == "PAST_DUE_WEEK"
+    async with db.sessions() as session:
+        assert (await session.get(Task, task_id)).assigned_employee_id is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_memory_reloads_original_order_and_rejects_stale_tab(pending_api):
+    client, db, _, (admin, _, other, _), (task_id, employee_id, project_id), suffix = (
+        pending_api
+    )
+    chat = await new_session(client, admin)
+    url = f"{chat}/messages"
+    sid = UUID(chat.rsplit("/", 1)[-1])
+    extra = uuid4()
+
+    async def ask(question, sequence):
+        return await client.post(
+            url,
+            headers=admin,
+            json={"content": question, "expected_sequence": sequence},
+        )
+
+    async with db.sessions.begin() as session:
+        original = await session.get(Task, task_id)
+        session.add(
+            Task(
+                id=extra,
+                task_code=f"EXTRA-{suffix}",
+                title="Earlier task",
+                project_id=project_id,
+                status="TO_DO",
+                priority="HIGH",
+                estimated_hours=2,
+                due_date=original.due_date - timedelta(days=1),
+                created_by=original.created_by,
+            )
+        )
+    first = await ask("List open tasks by due date", 0)
+    assert first.status_code == 201, first.text
+    assert first.json()["content"].index("Earlier task") < first.json()[
+        "content"
+    ].index("Pending Task")
+    async with db.sessions.begin() as session:
+        row = await session.get(AxiSession, sid)
+        assert row.context["workflow"]["shown_task_ids"] == [str(extra), str(task_id)]
+        original = await session.get(Task, task_id)
+        original.due_date -= timedelta(days=3)
+        original.assigned_employee_id = employee_id
+    stale = await ask("Who owns it?", 0)
+    assert (
+        stale.status_code == 409
+        and stale.json()["error"]["code"] == "AXI_SESSION_CHANGED"
+    )
+    assert (
+        await client.post(url, headers=other, json={"content": "Who owns it?"})
+    ).status_code == 404
+    second = await ask("Who owns the second one?", 2)
+    assert second.json()["content"] == "Pending Employee owns “Pending Task”."
+    assert (await ask("Is it assigned?", 4)).json()["content"] == second.json()[
+        "content"
+    ]
+    assert (await ask("How many tasks?", 6)).status_code == 201
+    async with db.sessions() as session:
+        assert "workflow" not in (await session.get(AxiSession, sid)).context
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_memory_verified_draft_retry_and_close(pending_api):
+    from app.modules.axi.memory import load_display
+    from app.modules.axi.service import reference_view
+
+    client, db, _, (admin, _, _, _), (task_id, employee_id, project_id), suffix = (
+        pending_api
+    )
+    chat = await new_session(client, admin)
+    sid = UUID(chat.rsplit("/", 1)[-1])
+    body = {
+        "content": f"propose add member and assign TSK-{suffix} to EMP-{suffix}",
+        "client_request_id": str(uuid4()),
+        "expected_sequence": 0,
+    }
+    url = f"{chat}/messages"
+    draft = await client.post(url, headers=admin, json=body)
+    assert draft.status_code == 201, draft.text
+    retry = await client.post(url, headers=admin, json=body)
+    assert retry.json()["id"] == draft.json()["id"]
+    async with db.sessions() as session:
+        row = await session.get(AxiSession, sid)
+        state = load_display(row, 2, datetime.now(UTC))
+        assert state.focus_task_id == task_id and state.focus_employee_id == employee_id
+        assert state.project_id == project_id
+        view = await reference_view(session, state)
+        assert view["tasks"] == [
+            {"ref": "T1", "name": "Pending Task", "selected": True}
+        ]
+        assert view["employees"][0]["name"] == "Pending Employee"
+        assert str(employee_id) not in str(view)
+        assert (await session.get(Task, task_id)).assigned_employee_id is None
+    assert (await client.post(f"{chat}/close", headers=admin)).status_code == 200
+    async with db.sessions() as session:
+        assert "workflow" not in (await session.get(AxiSession, sid)).context
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_memory_isolation_and_expired_followup(pending_api):
+    client, db, _, (admin, _, _, _), _, _ = pending_api
+    chat = await new_session(client, admin)
+    sid = UUID(chat.rsplit("/", 1)[-1])
+    other = await new_session(client, admin)
+
+    async def ask(path, question):
+        return await client.post(
+            f"{path}/messages", headers=admin, json={"content": question}
+        )
+
+    assert (await ask(chat, "List open tasks")).status_code == 201
+    assert "Which task" in (await ask(other, "Who owns it?")).json()["content"]
+    async with db.sessions.begin() as session:
+        row = await session.get(AxiSession, sid)
+        row.last_activity_at -= timedelta(minutes=16)
+    assert "Which task" in (await ask(chat, "Who owns it?")).json()["content"]
+    blocked = await client.post(
+        f"{chat}/messages",
+        headers=admin,
+        json={
+            "content": "Assign it to Pending Employee",
+            "client_request_id": str(uuid4()),
+        },
+    )
+    assert blocked.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_inflight_reply_cannot_replace_newer_context(pending_api, monkeypatch):
+    from app.modules.axi import router
+    from app.modules.axi.memory import Display
+    from app.modules.axi.sessions import append_turn
+
+    client, db, _, (admin, _, _, _), (task_id, _, _), _ = pending_api
+    chat = await new_session(client, admin)
+    sid = UUID(chat.rsplit("/", 1)[-1])
+    original = router.persist_turn
+
+    async def interleave(*args, **kwargs):
+        async with db.sessions.begin() as session:
+            row = await session.get(AxiSession, sid, with_for_update=True)
+            await append_turn(
+                session,
+                row,
+                0,
+                "Show tasks",
+                "Pending Task",
+                {},
+                Display.tasks((task_id,)),
+            )
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(router, "persist_turn", interleave)
+    response = await client.post(
+        f"{chat}/messages",
+        headers=admin,
+        json={"content": "How many tasks?", "expected_sequence": 0},
+    )
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "AXI_SESSION_CHANGED"
+    async with db.sessions() as session:
+        row = await session.get(AxiSession, sid)
+        assert row.context["workflow"]["focus_task_id"] == str(task_id)
+        assert await router.last_sequence(session, sid) == 2

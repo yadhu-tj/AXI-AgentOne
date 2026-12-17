@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
@@ -36,6 +36,7 @@ Name = Annotated[
 ]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0)]
+Search = Annotated[str, Query(max_length=150)]
 
 
 class DepartmentFields(BaseModel):
@@ -132,12 +133,17 @@ async def employee_for_write(session: AsyncSession, employee_id: UUID) -> Employ
 
 @router.get("/departments")
 async def list_departments(
-    request: Request, actor: Actor, limit: Limit = 50, offset: Offset = 0
+    request: Request,
+    actor: Actor,
+    limit: Limit = 50,
+    offset: Offset = 0,
+    q: Search = "",
 ) -> list[DepartmentView]:
     enforce_role(actor, "ADMIN")
     async with request.app.state.database.sessions() as session:
         rows = await session.scalars(
             select(Department)
+            .where(Department.name.icontains(q.strip(), autoescape=True))
             .order_by(Department.name, Department.id)
             .offset(offset)
             .limit(limit)
@@ -224,12 +230,20 @@ async def deactivate_department(
 
 @router.get("/skills")
 async def list_skills(
-    request: Request, actor: Actor, limit: Limit = 50, offset: Offset = 0
+    request: Request,
+    actor: Actor,
+    limit: Limit = 50,
+    offset: Offset = 0,
+    q: Search = "",
 ) -> list[SkillView]:
-    enforce_role(actor, "ADMIN")
+    enforce_role(actor, "ADMIN", "TEAM_LEAD")
     async with request.app.state.database.sessions() as session:
         rows = await session.scalars(
-            select(Skill).order_by(Skill.name, Skill.id).offset(offset).limit(limit)
+            select(Skill)
+            .where(Skill.name.icontains(q.strip(), autoescape=True))
+            .order_by(Skill.name, Skill.id)
+            .offset(offset)
+            .limit(limit)
         )
         return [SkillView.model_validate(row) for row in rows]
 
@@ -279,12 +293,22 @@ async def rename_skill(
 
 @router.get("/employees")
 async def list_employees(
-    request: Request, actor: Actor, limit: Limit = 50, offset: Offset = 0
+    request: Request,
+    actor: Actor,
+    limit: Limit = 50,
+    offset: Offset = 0,
+    q: Search = "",
 ) -> list[EmployeeView]:
     enforce_role(actor, "ADMIN")
     async with request.app.state.database.sessions() as session:
         rows = await session.scalars(
             select(Employee)
+            .where(
+                or_(
+                    Employee.full_name.icontains(q.strip(), autoescape=True),
+                    Employee.employee_code.icontains(q.strip(), autoescape=True),
+                )
+            )
             .order_by(Employee.employee_code, Employee.id)
             .offset(offset)
             .limit(limit)

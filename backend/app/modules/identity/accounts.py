@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.core.unit_of_work import retry_transaction
+from app.modules.audit.models import AuditLog
 from app.modules.audit.service import record_change
 from app.modules.identity.authorization import enforce_role, mutation
 from app.modules.identity.models import AuthSession, User
@@ -125,6 +126,32 @@ async def list_accounts(
             select(User).order_by(User.email, User.id).offset(offset).limit(limit)
         )
         return [{"id": user.id, **account_view(user)} for user in users]
+
+
+@router.get("/admin/audit")
+async def audit_entries(
+    request: Request,
+    actor: Actor,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+):
+    enforce_role(actor, "ADMIN")
+    async with request.app.state.database.sessions() as session:
+        rows = await session.execute(
+            select(
+                AuditLog.id,
+                AuditLog.created_at,
+                AuditLog.action,
+                AuditLog.entity_type,
+                AuditLog.source,
+                User.email.label("actor_email"),
+            )
+            .outerjoin(User, User.id == AuditLog.actor_user_id)
+            .order_by(AuditLog.created_at.desc(), AuditLog.id)
+            .offset(offset)
+            .limit(limit)
+        )
+        return [dict(row) for row in rows.mappings()]
 
 
 @router.post("/accounts", status_code=201)

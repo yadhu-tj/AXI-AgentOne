@@ -1,0 +1,528 @@
+/* Workspace Extensions & Calm Concentric Voice Dock (Precision ERP) */
+
+.assignment-draft {
+  display: grid;
+  gap: 12px;
+  background: var(--surface-container);
+  border-color: var(--primary);
+}
+
+.assignment-draft .draft-field,
+.assignment-draft .form {
+  max-width: 460px;
+}
+
+.draft-field {
+  display: grid;
+  gap: 5px;
+}
+
+.task[aria-expanded="true"] {
+  border-color: var(--primary);
+  background: var(--surface-container-high);
+}
+
+.task-owner {
+  color: var(--on-surface-variant);
+  font-size: 0.79rem;
+}
+
+.record-link {
+  color: var(--primary);
+}
+
+.record-link:hover {
+  text-decoration: underline;
+}
+
+.danger-link {
+  border: 0;
+  border-radius: var(--radius-default);
+  color: var(--error);
+  background: transparent;
+  padding: 7px 12px;
+  min-height: 36px;
+  font-size: 0.85rem;
+  font-weight: 500;
+  transition: background var(--duration-state) var(--ease-state);
+}
+
+.danger-link:hover {
+  background: var(--surface-container-high);
+}
+
+.cancellation {
+  padding: 16px;
+  border: 1px solid var(--error);
+  border-radius: var(--radius-md);
+  background: var(--error-container);
+  color: var(--on-error-container);
+  display: grid;
+  gap: 10px;
+}
+
+.cancellation .primary {
+  background: var(--error);
+  border-color: var(--error);
+  color: var(--on-error);
+}
+
+.pagination,
+.queue-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: end;
+  margin-top: 14px;
+}
+
+.pagination span {
+  margin-right: auto;
+  color: var(--on-surface-variant);
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+}
+
+.queue-tools .form,
+.panel > .form:has(input[type="search"]) {
+  grid-template-columns: minmax(140px, 280px) auto;
+  align-items: end;
+  margin-block: 8px;
+}
+
+.queue-tools .form {
+  margin-block: 0;
+}
+
+.leave-reason {
+  white-space: normal;
+  max-width: 30ch;
+}
+
+/* Interactive Skill Chips */
+.skill-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-md);
+  background: var(--surface-container-low);
+}
+
+.skill-choices legend {
+  padding: 0 6px;
+  color: var(--on-surface-variant);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.skill-choices label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--outline-variant);
+  background: var(--surface-container);
+  color: var(--on-surface);
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color var(--duration-state) var(--ease-state),
+    background var(--duration-state) var(--ease-state);
+}
+
+.skill-choices label:has(input:checked) {
+  border-color: var(--primary);
+  background: var(--secondary-container);
+  color: var(--on-secondary-container);
+}
+
+.skill-choices input {
+  width: 15px;
+  min-height: auto;
+  height: 15px;
+  accent-color: var(--primary);
+  margin: 0;
+}
+
+.candidate-skills {
+  font-size: 0.88rem;
+  display: grid;
+  gap: 8px;
+}
+
+.kanban:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 4px;
+  border-radius: var(--radius-md);
+}
+
+/* Skip Link */
+.skip-link {
+  position: fixed;
+  z-index: 50;
+  inset: 12px auto auto 12px;
+  padding: 8px 14px;
+  opacity: 0;
+  pointer-events: none;
+  border: 1px solid var(--primary);
+  border-radius: var(--radius-default);
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 600;
+}
+
+.skip-link:focus {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Voice Settings Popover */
+.voice-settings {
+  position: relative;
+}
+
+.voice-settings summary {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 7px 12px;
+  border-radius: var(--radius-default);
+  border: 1px solid transparent;
+  color: var(--on-surface-variant);
+  font-size: 0.85rem;
+  font-weight: 500;
+  list-style: none;
+  transition:
+    background var(--duration-state) var(--ease-state),
+    color var(--duration-state) var(--ease-state);
+}
+
+.voice-settings summary:hover,
+.voice-settings[open] summary {
+  background: var(--surface-container-high);
+  color: var(--on-surface);
+}
+
+.voice-settings summary::-webkit-details-marker {
+  display: none;
+}
+
+.voice-settings-fields {
+  position: absolute;
+  right: 0;
+  z-index: 25;
+  width: min(280px, calc(100vw - 45px));
+  margin-top: 8px;
+  display: grid;
+  gap: 12px;
+  padding: 18px;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-md);
+  background: var(--surface-container-high);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
+/* Inline Dictation / Playback Status Bar */
+.voice-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 0.875rem;
+  color: var(--on-surface);
+  background: var(--surface-container);
+  border: 1px solid var(--primary);
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+}
+
+.voice-hud-meter {
+  --mic-level: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 4px;
+}
+
+.voice-hud-meter span {
+  width: 3px;
+  height: 16px;
+  border-radius: 3px;
+  background: var(--primary);
+  transform: scaleY(calc(0.28 + var(--mic-level) * 0.72));
+  transition: transform 80ms linear;
+}
+
+.voice-hud-meter[data-phase="playing"] span {
+  background: var(--success);
+  animation: voice-wave 680ms ease-in-out alternate infinite;
+}
+
+.voice-hud-meter[data-phase="playing"] span:nth-child(2n) {
+  animation-delay: -220ms;
+}
+
+.voice-hud-meter[data-phase="playing"] span:nth-child(3n) {
+  animation-delay: -440ms;
+}
+
+.voice-hud-meter[data-phase="processing"] span {
+  background: var(--tertiary);
+  animation: voice-wave 900ms ease-in-out alternate infinite;
+}
+
+.voice-phrase-hint {
+  color: var(--on-surface-variant);
+  font-size: 0.8rem;
+}
+
+/* ============================================================
+   CALM CONCENTRIC LIVE VOICE DOCK (STITCH PRECISION ERP)
+   ============================================================ */
+.voice-stage {
+  --phase-color: var(--primary);
+  --phase-ink: var(--on-primary);
+  display: grid;
+  gap: 14px;
+  padding: 18px 20px;
+  border-radius: var(--radius-md);
+  background: var(--surface-container);
+  border: 1px solid var(--phase-color);
+  color: var(--on-surface);
+}
+
+.voice-stage[data-phase="permission"] {
+  --phase-color: var(--secondary);
+  --phase-ink: var(--on-secondary);
+}
+
+.voice-stage[data-phase="listening"] {
+  --phase-color: var(--primary);
+  --phase-ink: var(--on-primary);
+}
+
+.voice-stage[data-phase="processing"] {
+  --phase-color: var(--tertiary);
+  --phase-ink: var(--on-tertiary);
+}
+
+.voice-stage[data-phase="playing"] {
+  --phase-color: var(--success);
+  --phase-ink: var(--on-success);
+}
+
+.voice-stage-main {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  min-width: 0;
+}
+
+.voice-orb-shell {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.voice-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid var(--phase-color);
+  opacity: 0.35;
+}
+
+[data-phase="listening"] .voice-ring {
+  animation: ring-pulse 2s var(--ease-enter) infinite;
+}
+
+[data-phase="processing"] .voice-ring {
+  border-style: dashed;
+  opacity: 0.65;
+  animation: ring-spin 2.4s linear infinite;
+}
+
+[data-phase="playing"] .voice-ring {
+  animation: ring-pulse 1.2s ease-in-out infinite;
+}
+
+.voice-signal {
+  --mic-level: 0;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--phase-color);
+  color: var(--phase-ink);
+  display: grid;
+  place-items: center;
+  transform: scale(calc(1 + var(--mic-level) * 0.22));
+  transition:
+    transform 90ms linear,
+    background var(--duration-state) var(--ease-state);
+}
+
+@keyframes ring-pulse {
+  0%,
+  100% {
+    transform: scale(0.96);
+    opacity: 0.3;
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 0.65;
+  }
+}
+
+@keyframes ring-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes voice-wave {
+  from {
+    transform: scaleY(0.32);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+.voice-stage-status {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+}
+
+.voice-stage-status strong {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--on-surface);
+}
+
+.voice-stage-status p {
+  color: var(--on-surface-variant);
+  font-size: 0.85rem;
+}
+
+.voice-stage-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid var(--outline-variant);
+}
+
+.voice-stage-actions button {
+  min-height: 38px;
+  padding: 7px 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: var(--radius-default);
+  font-size: 0.85rem;
+  font-weight: 500;
+  transition:
+    background var(--duration-state) var(--ease-state),
+    opacity var(--duration-state) var(--ease-state);
+}
+
+.voice-send {
+  background: var(--surface-container-high);
+  border: 1px solid var(--outline-variant);
+  color: var(--on-surface);
+}
+
+.voice-send:hover {
+  background: var(--surface-container-highest);
+}
+
+.voice-end {
+  background: var(--error-container);
+  border: 0;
+  color: var(--on-error-container);
+}
+
+.voice-end:hover {
+  opacity: 0.9;
+}
+
+audio {
+  width: 100%;
+  height: 40px;
+  color-scheme: dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loading-orbital,
+  .voice-ring,
+  .voice-signal,
+  .voice-hud-meter span {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .voice-signal {
+    transform: none !important;
+  }
+}
+
+@media (max-width: 480px) {
+  .voice-settings-fields {
+    position: static;
+    box-shadow: none;
+    width: 100%;
+  }
+
+  .sidebar a,
+  .signout {
+    min-height: 40px;
+  }
+
+  .kanban {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kanban .column {
+    min-height: auto;
+  }
+
+  .kanban:has(.task) .column:not(:has(.task)) {
+    display: none;
+  }
+
+  .task {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .task > strong {
+    grid-column: 1 / -1;
+  }
+
+  .task-footer {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .task-owner {
+    grid-column: 1 / -1;
+  }
+}
+.conversation-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.conversation-list .conversation-delete { padding: 8px; width: auto; color: #8a392d; }
+.admin-records { display: grid; gap: 10px; margin-top: 12px; }

@@ -7,6 +7,14 @@ import pytest
 from app.core.errors import AppError
 from app.modules.axi import speech
 from app.modules.axi.speech import SarvamProvider, speech_decision
+from app.modules.axi.voice import spoken_reply
+
+
+def test_spoken_reply_omits_incidental_record_codes():
+    answer = "1. **Customer Portal** – PRJ-000001 (Active)\n2. TSK-000002: Review retry rules."
+    assert spoken_reply(answer) == "Customer Portal (Active)\nReview retry rules."
+    assert "PRJ-000001" in spoken_reply(answer, include_codes=True)
+    assert spoken_reply("PRJ-000001") == "PRJ-000001"
 
 
 @pytest.mark.parametrize(

@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -59,6 +59,11 @@ class LeaveView(LeaveFields):
     reviewed_by: UUID | None
     reviewed_at: datetime | None
     review_note: str | None
+
+
+class LeaveListView(LeaveView):
+    employee_name: str
+    employee_code: str
 
 
 class OverloadWeek(BaseModel):
@@ -117,18 +122,38 @@ async def list_leave(
     actor: Actor,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
-) -> list[LeaveView]:
+    status: LeaveStatus | None = None,
+    q: Annotated[str, Query(max_length=150)] = "",
+) -> list[LeaveListView]:
     enforce_role(actor, "ADMIN", "TEAM_LEAD", "EMPLOYEE")
-    query = select(LeaveRequest)
+    query = select(LeaveRequest, Employee.full_name, Employee.employee_code).join(
+        Employee, Employee.id == LeaveRequest.employee_id
+    )
     if actor.role != "ADMIN":
         query = query.where(LeaveRequest.employee_id == actor.employee_id)
+    if status:
+        query = query.where(LeaveRequest.status == status)
+    if q.strip():
+        query = query.where(
+            or_(
+                Employee.full_name.icontains(q.strip(), autoescape=True),
+                Employee.employee_code.icontains(q.strip(), autoescape=True),
+            )
+        )
     async with request.app.state.database.sessions() as session:
-        rows = await session.scalars(
+        rows = await session.execute(
             query.order_by(LeaveRequest.start_date.desc(), LeaveRequest.id)
             .offset(offset)
             .limit(limit)
         )
-        return [LeaveView.model_validate(row) for row in rows]
+        return [
+            LeaveListView(
+                **LeaveView.model_validate(row).model_dump(),
+                employee_name=name,
+                employee_code=code,
+            )
+            for row, name, code in rows
+        ]
 
 
 @router.post("", status_code=201)

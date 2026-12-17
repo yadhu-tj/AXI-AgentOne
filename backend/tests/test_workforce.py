@@ -1,5 +1,5 @@
 import os
-from datetime import date
+from datetime import date, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.core.config import Settings
 from app.main import create_app
 from app.modules.identity.bootstrap import bootstrap_admin
-from app.modules.models import AuditLog, Department, LeaveRequest
+from app.modules.models import AuditLog, Department, Employee, LeaveRequest
 from app.modules.workforce import router as workforce
 
 ORIGIN = "https://erp.example.invalid"
@@ -283,4 +283,53 @@ async def test_workforce_scope_and_atomic_audit(monkeypatch):
                         or TEMP_PASSWORD in str(event.new_values)
                         for event in all_events
                     )
+                async with database.sessions.begin() as session:
+                    page_people = [
+                        Employee(
+                            employee_code=f"EMP-{900001 + index:06d}",
+                            full_name=f"Page Fixture {index:03d}",
+                            department_id=UUID(department_id),
+                            designation="Tester",
+                            weekly_capacity_hours=40,
+                            joining_date=day,
+                        )
+                        for index in range(101)
+                    ]
+                    session.add_all(page_people)
+                    await session.flush()
+                    session.add_all(
+                        [
+                            LeaveRequest(
+                                employee_id=page_people[-1].id,
+                                leave_type="CASUAL",
+                                start_date=day + timedelta(days=index),
+                                end_date=day + timedelta(days=index),
+                                day_fraction=1,
+                                status="CANCELLED" if index else "PENDING",
+                                reason="Queue fixture",
+                            )
+                            for index in range(61)
+                        ]
+                    )
+                people = await admin_client.get(
+                    f"{base}/employees",
+                    headers=admin,
+                    params={"q": "Page Fixture", "limit": 100, "offset": 100},
+                )
+                assert people.status_code == 200 and [
+                    row["employee_code"] for row in people.json()
+                ] == ["EMP-900101"]
+                first_leave = await admin_client.get(
+                    "/api/leave-requests", headers=admin, params={"q": "EMP-900101"}
+                )
+                assert first_leave.status_code == 200 and len(first_leave.json()) == 50
+                assert all(row["status"] == "CANCELLED" for row in first_leave.json())
+                pending = await admin_client.get(
+                    "/api/leave-requests",
+                    headers=admin,
+                    params={"q": "EMP-900101", "status": "PENDING"},
+                )
+                assert pending.status_code == 200 and len(pending.json()) == 1
+                assert pending.json()[0]["employee_name"] == "Page Fixture 100"
+                assert pending.json()[0]["reason"] == "Queue fixture"
             await transaction.rollback()

@@ -1,10 +1,22 @@
-# Workforce ERP
+# AXI Workforce
 
-Workforce ERP is a single-organization ERP with a React frontend, FastAPI backend, and PostgreSQL.
-The backend foundation includes the first database migration and health endpoints.
-See the [implementation plan](PROJECT%20.md%20Doc/07_implementation_plan_v1.1.md) for milestone scopes.
+Find who can take a task, see the skills and capacity behind the recommendation,
+and approve the assignment. AXI records the change and the project board shows
+who owns the task. The workspace is for a software company and tracks delivery
+projects, engineering capacity, leave, and time. It serves a single organization
+using a React frontend, FastAPI backend, and PostgreSQL. The backend includes
+database migrations and health endpoints.
+See the [implementation plan](PROJECT%20.md%20Doc/07_implementation_plan_v1.1.md) for milestone scope.
 
 ## Local setup
+
+For a software delivery walkthrough, the separate
+[`seed_software_workspace.sql`](backend/scripts/seed_software_workspace.sql)
+fixture uses a fresh database with one administrator. It creates Billing
+Platform, Customer Portal, and Observability Rollout, with eight tasks across
+to-do, in-progress, review, and done. It includes named owners, one overdue
+unassigned task, skill requirements, and example time entries. Existing
+workspaces should use their own database so this dataset can be removed as a unit.
 
 Install Python 3.12 and Docker with Compose. Run these commands from the repository
 root in PowerShell.
@@ -23,11 +35,18 @@ using the corresponding passwords and the same database name and port. Use rando
 hexadecimal passwords or percent-encode special characters in the URLs. Both
 files are ignored by Git.
 
+Set `AUTH_SIGNING_KEY` in `backend/.env` to a random value generated with
+`python -c "import secrets; print(secrets.token_urlsafe(48))"`. Set
+`AUTH_ORIGIN=http://localhost:3000` for the local browser.
+
 ```powershell
 docker compose up -d --wait postgres
 & $python -m alembic -c backend/alembic.ini upgrade head
+& $python -m app.modules.identity.bootstrap
 & $python -m uvicorn app.main:create_app --factory --reload --reload-dir backend/app
 ```
+
+Enter the first administrator’s email and password when the bootstrap command prompts you.
 
 `GET /health/live` checks the API process. `GET /health/ready` uses runtime
 credentials to query the migrated schema and returns 503 when the check fails.
@@ -48,7 +67,39 @@ administrator account. Keep `AUTH_ORIGIN=http://localhost:3000` in
 `backend/.env` for local testing. If FastAPI uses a different address, set
 `AXI_BACKEND_URL` in the frontend terminal before starting Vite.
 
-From `frontend`, run the frontend checks with:
+### Local demo walkthrough
+
+Use the configured frontend, API, and administrator with a dedicated local demo
+database. Seed the dataset with one command from the repository root:
+
+```powershell
+& $python backend/scripts/seed_demo.py --email admin@example.invalid
+```
+
+Use your local demo administrator’s email and enter its password at the
+prompt. The seed checks for unrelated records before writing, can resume after
+a partial run, and verifies the organization report afterward.
+
+1. On **Overview**, check for **3 active employees** and **2 active projects**.
+2. On **Overview**, select **Demo Review accessibility** to open that exact task.
+3. In **Reports**, run the **Organization** report and confirm **4 projects**
+   across 2 active, 1 planned, and 1 on hold. Confirm **2 departments**.
+4. Run the **Tasks** report for the demo projects’ due dates. The baseline is
+   **6 tasks and 24 estimated hours**.
+5. In **AXI assistant**, select **Draft assignment**, **Demo Harbor Website**,
+   and **Demo Review accessibility**. The skill fit table shows that **Demo Neel
+   Varma** meets the accessibility requirement and **Demo Asha Menon** is missing
+   it. Review the proposed capacity and whether Neel will join the project. On a
+   disposable demo database, approve the proposal and return to the board to see
+   Neel’s name on the task. You can reject the proposal to keep it unassigned.
+
+Set `AXI_ENABLED=true` to use assignment proposals. This walkthrough and button
+approval work without Groq or Sarvam keys. If Groq is configured, also ask
+“How many projects are there?” and expect **4**. Voice remains optional.
+
+### Frontend checks
+
+From `frontend`, run:
 
 ```powershell
 npm test
@@ -60,6 +111,12 @@ npm run test:browser
 The browser suite uses fixture API responses and simulated audio. It checks
 sign-in, session recovery, role navigation, the board, report retry, WAV
 dictation and button confirmation when microphone permission is denied.
+
+The separate `npm run test:demo` check uses the real API. Run it against a
+fresh, seeded, disposable local demo with `AXI_ENABLED=true`. Set
+`AXI_DEMO_TEST_ORIGIN` to its browser URL if it differs from `http://localhost:3000`.
+Supply `AXI_DEMO_TEST_EMAIL` and `AXI_DEMO_PASSWORD` in the test process environment.
+This check approves one assignment and reloads the board to verify the assignee.
 
 Docker runs `backend/scripts/init.sql` on the first startup of an empty data
 volume. To provision a native PostgreSQL database or an existing Compose
@@ -97,17 +154,7 @@ is unset.
 Migration 001 scopes proposal deduplication to an AXI session and client request
 UUID. Milestone 07 will define how the API accepts and reuses that UUID.
 
-## First administrator
-
-Set `AUTH_SIGNING_KEY` in `backend/.env` to a random value generated with
-`python -c "import secrets; print(secrets.token_urlsafe(48))"`. Set
-`AUTH_ORIGIN` to the browser's exact origin, including its port when applicable.
-Once the database is migrated, run this command and enter the email and password
-at the prompts.
-
-```powershell
-& $python -m app.modules.identity.bootstrap
-```
+## API authentication
 
 Use `POST /api/auth/login` with a JSON email and password, then send the returned
 access token as a Bearer token to `GET /api/auth/me`. The browser sends the
@@ -223,12 +270,49 @@ session history. The session's `/close` endpoint closes it to new turns.
 Administrators can pause provider use with `PUT /api/axi/settings` and
 `{"enabled":false}`. The environment switch takes precedence.
 
-The adapter exposes six read-only reporting tools. The text service runs one
+The adapter exposes seven read-only reporting tools, including project lists.
+The text service runs one
 turn at a time per application process, with per-user turn limits, a shared
 provider call budget, and time limits for each turn. Run a single worker for a
 shared local budget. The test suite uses a fake provider and requires no key.
 
+### Conversation references
+
+After a direct task list, try “Who owns the second one?” followed by “When is it due?”.
+AXI looks up the displayed record again, even if its due date has changed the board order.
+References belong to one administrator and one open conversation. They expire after
+15 minutes of inactivity, independently of proposal expiry. A new list replaces the
+previous list. Counts and unstructured model answers clear structured focus.
+Only verified results supply references. For assignments, continue using names,
+codes or the structured draft until contextual drafting is connected.
+
+Text clients can send `expected_sequence` on the message POST. Use the last displayed
+message's `sequence_number`, or zero for an empty chat. A stale turn returns HTTP 409
+with `AXI_SESSION_CHANGED`. Refresh the transcript and review the draft before resending.
+The browser retains unsent text. Retries of an existing proposal keep the same
+`client_request_id`. The session's internal workflow object stays server-side.
+Provider-backed questions may include the current names of displayed records
+with compact references. Use fictional data and an agreed budget for live tests.
+
 ### Assignment proposals
+
+In chat, try `Assign Demo Review accessibility to Demo Neel Varma`. AXI looks
+up the task and employee, asks for clarification when it cannot identify one
+match, and puts any required project membership on the proposal for review.
+The assignment is applied only after confirmation.
+
+Use the trash button beside a conversation to delete its messages. Deleting a
+chat dismisses its pending proposal and preserves completed assignments and the
+audit trail. Existing local databases need migration `003` for chat deletion.
+
+Under **Workforce → Administration**, an admin can change account roles, reset
+passwords, and browse audit history.
+
+In an open AXI conversation, select **Draft assignment**, choose an active
+project, a task, and an eligible employee, then select **Create proposal**.
+The proposal card shows the task, assignee, and projected remaining capacity
+before you confirm. If the employee is outside the project, the draft says
+that approval will also add them as a member.
 
 Send an explicit command such as `propose assign TSK-000001 to EMP-000002`
 through the session's messages endpoint. For a nonmember, use
