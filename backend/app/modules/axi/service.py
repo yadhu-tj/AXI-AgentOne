@@ -345,20 +345,27 @@ class TextAgent:
         self.provider = provider
         self.turn_lock = asyncio.Lock()
         self.turns: deque[tuple[float, UUID]] = deque()
+        self.local_turns: deque[tuple[float, UUID]] = deque()
         self.provider_calls: deque[float] = deque()
 
-    def reserve_turn(self, actor: ActorContext) -> None:
+    def reserve_turn(self, actor: ActorContext, *, local: bool = False) -> None:
+        turns = self.local_turns if local else self.turns
+        limit = (
+            self.settings.axi_local_turns_per_minute
+            if local
+            else self.settings.axi_turns_per_minute
+        )
         now = monotonic()
-        while self.turns and self.turns[0][0] <= now - 60:
-            self.turns.popleft()
-        if (
-            sum(user_id == actor.user_id for _, user_id in self.turns)
-            >= self.settings.axi_turns_per_minute
-        ):
+        while turns and turns[0][0] <= now - 60:
+            turns.popleft()
+        if sum(user_id == actor.user_id for _, user_id in turns) >= limit:
             raise AppError(
-                429, "AXI_TURN_LIMIT", "AXI turn limit reached.", retryable=True
+                429,
+                "AXI_LOCAL_TURN_LIMIT" if local else "AXI_TURN_LIMIT",
+                "AXI turn limit reached.",
+                retryable=True,
             )
-        self.turns.append((now, actor.user_id))
+        turns.append((now, actor.user_id))
 
     async def answer(
         self,
@@ -377,18 +384,20 @@ class TextAgent:
         failure = None
         if self.provider is not None:
             try:
+                self.reserve_turn(actor)
                 return await self.reason(database, actor, history, prompt, display)
             except AppError as error:
-                if (
-                    not error.code.startswith("AXI_PROVIDER_")
-                    and error.code != "AXI_CALL_LIMIT"
-                ):
+                if not error.code.startswith("AXI_PROVIDER_") and error.code not in {
+                    "AXI_CALL_LIMIT",
+                    "AXI_TURN_LIMIT",
+                }:
                     raise
                 failure = error
             except TimeoutError:
                 failure = AppError(
                     504, "AXI_TURN_TIMEOUT", "AXI timed out.", retryable=True
                 )
+        self.reserve_turn(actor, local=True)
         local = await self.local_answer(database, actor, prompt, display)
         if local:
             return TurnResult(

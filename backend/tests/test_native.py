@@ -56,3 +56,12 @@ def test_unverified_quantity_falls_back():
     assert (
         "-1" in state.finish("-1 hours remaining.", {"get_workload"}, evidence).answer
     )
+
+
+@pytest.mark.parametrize("tool", ["get_workload", "get_report"])
+def test_side_read_preserves_ambiguous_choices_without_selecting(tool):
+    original = Display.tasks([uuid4()], uuid4()).candidates([uuid4(), uuid4()])
+    turn = NativeTurn(original, date.today())
+    assert turn.finish("Summary", {tool}, []).display == original
+    turn.draft_blocked = True
+    assert turn.finish("Unavailable", {tool}, []).display == Display()

@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     axi_speech_calls_per_minute: int = Field(default=8, ge=1, le=60)
     groq_api_key: SecretStr | None = None
     groq_model: str = "openai/gpt-oss-20b"
+    axi_local_turns_per_minute: int = Field(default=30, ge=1, le=300)
     axi_turns_per_minute: int = Field(default=4, ge=1, le=60)
     axi_groq_calls_per_minute: int = Field(default=12, ge=1, le=120)
 

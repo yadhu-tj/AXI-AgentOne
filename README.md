@@ -277,9 +277,11 @@ The model interprets English, Malayalam, Manglish and mixed prompts. Live
 language quality remains unverified. Without a provider, limited local English
 lookups, explicit proposal commands and the structured form remain available.
 Ordinary assignment sentences have no offline parser.
-The text service runs one
-turn at a time per application process, with per-user turn limits, a shared
-provider call budget, and time limits for each turn. Run a single worker for a
+The text service runs one turn at a time per process. Each user has separate
+rolling one-minute limits for provider-backed turns (`AXI_TURNS_PER_MINUTE`,
+default 4) and local attempts (`AXI_LOCAL_TURNS_PER_MINUTE`, default 30).
+A provider failure followed by local fallback can use both budgets. Local-only
+questions use no provider quota. The shared provider call limit still applies. Run a single worker for a
 shared local budget. The test suite uses a fake provider and requires no key.
 
 ### Conversation references
@@ -288,7 +290,9 @@ After a direct task list, try “Who owns the second one?” followed by “When
 AXI looks up the displayed record again, even if its due date has changed the board order.
 References belong to one administrator and one open conversation. They expire after
 15 minutes of inactivity, independently of proposal expiry. A new list replaces the
-previous list. A clarification can retain multiple choices.
+previous list. Initial daily briefings number distinct example tasks in display
+order. Compatible workload and report checks retain the task and candidate
+list. Approval still checks current eligibility. A clarification can retain multiple choices.
 Only verified results supply references. A candidate list belongs to one task.
 Use a name or ordinal when several people are listed. A contextual draft requires
 both `expected_sequence` and `client_request_id`.

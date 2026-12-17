@@ -470,3 +470,94 @@ test("stale chat refreshes without replaying the user's question", async ({ page
   await expect(input).toHaveValue("");
   expect(sequences).toEqual([2, 4]);
 });
+
+// Isolate UI effort from provider latency. Each route starts with the same unassigned task.
+for (const path of ["board", "guided", "chat"]) {
+  test(`offline assignment via ${path}`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const ops = await stub(page);
+    ops.capabilities = { proposals: true, text: true, voice: false, voice_confirmation: false };
+    const title = "Document subscription upgrade edge cases";
+    const name = "Asha Menon";
+    const history = [];
+    let pending = false, assigned = false, approvals = 0;
+    const prompts = ["What's pending today?", "അത് ആർക്കു കൊടുക്കാം?", "Enna avalkku assign cheytho"];
+    await page.route("**/api/**", async route => {
+      const request = route.request();
+      const url = new URL(request.url()).pathname;
+      const reply = json => route.fulfill({ json });
+      if (url === "/api/projects") return reply([{ ...project, name: "Billing Platform" }]);
+      if (url.endsWith("/p1/tasks")) return reply([{ ...task, title, assigned_employee_id: assigned ? "e1" : null, assigned_employee_name: assigned ? name : null }]);
+      if (url.endsWith("/recommendations")) return reply([{ ...candidates[0], full_name: name, remaining_hours: "30" }]);
+      if (url.endsWith("/assignment")) {
+        expect(request.postDataJSON().employee_id).toBe("e1");
+        assigned = true;
+        return reply({});
+      }
+      if (url.endsWith("/messages")) {
+        if (request.method() === "GET") return reply(history);
+        const turn = request.postDataJSON();
+        const index = history.length / 2;
+        if (path === "guided") expect(turn.proposal).toMatchObject({ task_id: "t1", employee_id: "e1" });
+        else expect(turn).toMatchObject({ content: prompts[index], expected_sequence: history.length });
+        pending = path === "guided" || index === 2;
+        for (const [role, content] of [["USER", turn.content], ["ASSISTANT", pending ? "Proposal ready" : [title, name][index]]]) {
+          history.push({ id: String(history.length), sequence_number: history.length + 1, role, content });
+        }
+        return reply(history.at(-1));
+      }
+      if (url.endsWith("/pending-actions")) return reply(pending ? [{ ...proposal, status: assigned ? "EXECUTED" : "PENDING",
+        proposal: { ...proposal.proposal, task_title: title, employee_name: name, projected_remaining_hours: "26" } }] : []);
+      if (url.endsWith("/a1/confirm")) {
+        expect(pending && !assigned).toBe(true);
+        approvals++;
+        assigned = true;
+        return reply({ status: "EXECUTED" });
+      }
+      return route.fallback();
+    });
+    await signIn(page);
+    const click = (role, name) => page.getByRole(role, { name, exact: true }).click();
+    const board = () => click("link", "Projects");
+    const card = page.getByRole("button", { name: /Document subscription/ });
+    await page.evaluate(() => {
+      window.clicks = 0;
+      document.addEventListener("click", () => window.clicks++, true);
+    });
+    const start = Date.now();
+    if (path === "board") {
+      await board();
+      await card.click();
+      await click("button", "Assignment options");
+      await page.getByLabel("Assignee").selectOption("e1");
+      await click("button", "Update assignment");
+    } else {
+      await click("link", "AXI assistant");
+      if (path === "guided") {
+        await click("button", "Draft assignment");
+        await page.locator("#assignment-project").selectOption("p1");
+        await page.locator("#assignment-task").selectOption("t1");
+        await page.getByLabel("Assignee").selectOption("e1");
+        await click("button", "Create proposal");
+      } else {
+        const input = page.getByPlaceholder(/Ask AXI/);
+        await input.click();
+        for (const [index, prompt] of prompts.entries()) {
+          await input.fill(prompt);
+          await input.press("Enter");
+          await expect(page.locator(".bubble")).toHaveCount(2 * (index + 1));
+        }
+      }
+      const confirm = page.getByRole("button", { name: "Confirm", exact: true });
+      await expect(confirm).toBeVisible();
+      expect(assigned).toBe(false);
+      await confirm.click();
+      await expect(confirm).toHaveCount(0);
+      await board();
+    }
+    await expect(card).toContainText(name);
+    const elapsed = Date.now() - start;
+    expect(approvals).toBe(path === "board" ? 0 : 1);
+    console.log({ path, clicks: await page.evaluate(() => window.clicks), approvals, elapsed });
+  });
+}
