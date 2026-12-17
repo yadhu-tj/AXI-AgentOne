@@ -1,6 +1,6 @@
 # AXI handover · 17 December 2026
 
-**Resume at Phase 11.3, multilingual reasoning and the eight native tools.** Read [context](PROJECT_CONTEXT.md) and the [locked design](../PROJECT%20.md%20Doc/08_agentic_intelligence_and_workflow_plan_v1.1.md). The design's implementation status predates these changes.
+**Phase 11.3 has an offline implementation. Next is the Phase 11.4 workflow walkthrough.** Read [context](PROJECT_CONTEXT.md) and the [locked design](../PROJECT%20.md%20Doc/08_agentic_intelligence_and_workflow_plan_v1.1.md). The design's implementation status predates these changes.
 
 ## Local checkpoint and dependencies
 
@@ -14,11 +14,17 @@ Session workflow state now uses the existing JSONB column. The turn transaction 
 
 Verification on 17 December used no live providers. Before edits 57 backend tests passed. After edits 63 backend tests passed on disposable PostgreSQL, Alembic detected no pending changes and Ruff checks passed. Two frontend unit tests and 14 mocked Playwright cases passed. Vite built with lucide-react directive warnings. Playwright finished after stopping its lingering temporary Vite process on port 3092. Live speech, live text evaluation and the separate seeded demo walkthrough were skipped.
 
-**Limits.** The current seven reporting tools still use legacy schemas. Direct English owner, date and detail lookups exercise memory. A provider-generated paragraph does not create verified references. Switching to another topic clears structured focus. Pronoun-based drafts still require clarification. Agent tests should exercise candidate selection from the upcoming verified result lists, ambiguity, language switching and stale eligibility before enabling contextual drafts.
+## Phase 11.3 offline work · 17 December 2026
+
+Local changes on `working` from `281e5f1` add the [native tools](../backend/app/modules/axi/native.py), multilingual instructions, scoped lookups and contextual proposals. The server replays saved drafts by session, actor, request ID and original text. Ordinary text goes to the provider first. Limited English reads, code commands, structured drafts and independent confirmation remain available without it. The old English assignment parser was removed. No new migrations or dependencies.
+
+Verification used the same local environment and a new disposable PostgreSQL database. All 76 backend tests passed. Alembic found no pending changes. Ruff lint and formatting passed. No frontend or browser rerun, live text, live speech or seeded workspace walkthrough. Voice stays paused.
+
+**Evidence limits.** Scripted calls test the adapter, ambiguity handling, fallback, a hypothetical followed by a draft, retry and approval. They cannot prove live intent recognition, language quality or factual consistency. The numeral check only compares explicit numbers with returned evidence. A model could still choose a wrong valid target or request an unwanted proposal. Treat any draft call for negation or hypotheticals as a release blocker during evaluation. The 76 tests are separate from the 100 evaluation cases.
 
 ## Remaining work
 
-1. **11.3** Connect multilingual interpretation and the eight native tools. Test invalid arguments, ambiguous targets, negation, hypotheticals, provider limits and fallback. README describes the earlier seven reporting tools.
+1. **11.3 live verification deferred.** Agree on a text budget before using fictional scenarios. Check actual tool selection, natural language quality and provider limits.
 2. **11.4** Exercise briefing → follow-up → candidate comparison → assignment draft → workload/risk review. Compare one-click approval with the board and guided path.
 3. **11.5** Follow the [evaluation matrix](../PROJECT%20.md%20Doc/08a_axi_text_evaluation_v1.1.md) with [fictional data](../backend/tests/axi_phase11.sql). Score 40 database, 30 controlled agent and 30 live cases separately. Five initial scenarios were attempted, including a budget-blocked case. The previous session reported 25 live conversations outstanding. No full pass rate exists. Track language failures, latency, tokens and interaction effort. Revisit voice only after separate review.
 
@@ -28,4 +34,4 @@ Paste this into a new session opened at the repository root.
 
 > Read AGENTS.md and follow the linked AXI documentation. Inspect Git status, untracked files, history, code, migrations and tests without editing files, starting services or calling providers. Explain the product, trace an assignment from chat to audit, identify which decisions must survive, distinguish implemented features from plans, and list verification gaps. Point out stale documentation and propose the next test with source paths. Wait for my approval before implementation.
 
-Check that the answer identifies 11.3, preserves explicit approval, recognizes the paused voice work, distinguishes existing reporting from planned native tools and warns about local-only files. A fresh session should derive these answers from the repository alone.
+Check that the answer identifies the 11.3 offline boundary, preserves explicit approval, recognizes the paused voice work, distinguishes scripted coverage from live evidence and warns about local-only files. A fresh session should derive these answers from the repository alone.

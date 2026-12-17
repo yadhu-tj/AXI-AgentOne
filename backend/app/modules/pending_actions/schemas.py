@@ -76,18 +76,6 @@ def proposal_command(content: str) -> tuple[ActionType, str, str] | None:
     )
 
 
-def natural_proposal_command(content: str) -> tuple[str, str] | None:
-    match = re.fullmatch(
-        r"(?:(?:please|can you|could you) )?(?:assign|give) (.+?) to (.+?)[.!?]*",
-        " ".join(content.split()),
-        re.IGNORECASE,
-    )
-    if match is None:
-        return None
-    task, person = (value.strip(" \"'“”") for value in match.groups())
-    return (task, person) if task and person else None
-
-
 def request_key_required() -> AppError:
     return AppError(
         422,

@@ -11,12 +11,12 @@ from app.core.unit_of_work import retry_transaction
 from app.modules.audit.models import AuditLog
 from app.modules.axi.memory import TTL, Display, TurnResult, load_display, store_display
 from app.modules.axi.models import AxiMessage, AxiSession
+from app.modules.axi.native import Draft
 from app.modules.axi.service import (
     AXI_SWITCH,
     TextAgent,
     authorize_reasoning,
     runtime_enabled,
-    task_reference,
 )
 from app.modules.axi.sessions import (
     append_turn,
@@ -26,11 +26,11 @@ from app.modules.axi.sessions import (
 )
 from app.modules.identity.accounts import Actor
 from app.modules.identity.authorization import enforce_role, mutation
+from app.modules.pending_actions.models import PendingAction
 from app.modules.pending_actions.schemas import (
     ActionType,
     AssignmentProposal,
     PendingActionView,
-    natural_proposal_command,
     proposal_command,
     request_key_required,
 )
@@ -39,7 +39,6 @@ from app.modules.pending_actions.service import (
     existing_proposal,
     infer_assignment_type,
     prepare_proposal,
-    resolve_assignment_names,
     resolve_codes,
     view,
 )
@@ -235,7 +234,7 @@ async def send_proposal(
     request: Request,
     actor: Actor,
     command: tuple[ActionType, str, str] | None,
-    natural: tuple[str, str] | None = None,
+    draft: Draft | None = None,
 ) -> ProposalTurnView:
     if body.client_request_id is None:
         raise request_key_required()
@@ -249,17 +248,8 @@ async def send_proposal(
                 spec.task_id,
                 spec.employee_id,
             )
-        elif natural is not None:
-            # Never feed a pronoun to name search (e.g. a real task containing "IT").
-            title, person = natural
-            implicit, _ = task_reference(title.casefold(), Display())
-            if implicit or person.casefold() in {"her", "him", "them", "that person"}:
-                raise AppError(
-                    422,
-                    "AXI_ASSIGNMENT_CLARIFICATION",
-                    "Please give the task title and employee name for the draft.",
-                )
-            task_id, employee_id = await resolve_assignment_names(session, *natural)
+        elif draft is not None:
+            task_id, employee_id = draft.task_id, draft.employee_id
             action_type = await infer_assignment_type(
                 session, row, body.client_request_id, task_id, employee_id
             )
@@ -311,25 +301,59 @@ async def send_proposal(
         )
 
 
+async def replay_draft(session, row, actor, body):
+    """A lost HTTP response must not trigger a second interpretation."""
+    action = await session.scalar(
+        select(PendingAction).where(
+            PendingAction.session_id == row.id,
+            PendingAction.requested_by == actor.user_id,
+            PendingAction.client_request_id == body.client_request_id,
+        )
+    )
+    if action is None:
+        return None
+    reply = await session.scalar(
+        select(AxiMessage).where(
+            AxiMessage.session_id == row.id,
+            AxiMessage.role == "ASSISTANT",
+            AxiMessage.message_metadata["pending_action_id"].as_string()
+            == str(action.id),
+        )
+    )
+    if reply:
+        original = await session.scalar(
+            select(AxiMessage.content).where(
+                AxiMessage.session_id == row.id,
+                AxiMessage.role == "USER",
+                AxiMessage.sequence_number == reply.sequence_number - 1,
+            )
+        )
+        if original == body.content:
+            return ProposalTurnView(
+                **MessageView.model_validate(reply).model_dump(),
+                pending_action=view(action),
+            )
+    raise AppError(
+        409,
+        "PROPOSAL_REQUEST_ID_REUSED",
+        "This request ID belongs to a different proposal.",
+    )
+
+
 @router.post("/sessions/{session_id}/messages", status_code=201)
 async def send(
     session_id: UUID, body: TurnCreate, request: Request, actor: Actor
 ) -> ProposalTurnView | MessageView:
     enforce_role(actor, "ADMIN")
     command = proposal_command(body.content)
-    natural = (
-        natural_proposal_command(body.content)
-        if command is None and body.proposal is None
-        else None
-    )
     if body.proposal is not None and command is not None:
         raise AppError(
             422,
             "AMBIGUOUS_PROPOSAL_INPUT",
             "Submit either the command or the structured proposal.",
         )
-    if command is not None or natural is not None or body.proposal is not None:
-        return await send_proposal(session_id, body, request, actor, command, natural)
+    if command is not None or body.proposal is not None:
+        return await send_proposal(session_id, body, request, actor, command)
     database = request.app.state.database
     agent: TextAgent = request.app.state.axi
     async with database.sessions() as session:
@@ -348,6 +372,10 @@ async def send(
         async with database.sessions() as session:
             row = await owned_session(session, session_id, actor)
             require_open(row)
+            if body.client_request_id:
+                replay = await replay_draft(session, row, actor, body)
+                if replay:
+                    return replay
             recent = list(
                 await session.scalars(
                     select(AxiMessage)
@@ -381,6 +409,20 @@ async def send(
                 "AXI timed out while answering.",
                 retryable=True,
             ) from None
+        if isinstance(result, Draft):
+            if body.expected_sequence is None:
+                raise AppError(
+                    409,
+                    "AXI_SESSION_CHANGED",
+                    "Refresh the conversation before requesting a draft.",
+                )
+            if datetime.now(UTC) - row.last_activity_at >= TTL and display != Display():
+                raise AppError(
+                    409,
+                    "AXI_REFERENCE_CHANGED",
+                    "Refresh the conversation before requesting a draft.",
+                )
+            return await send_proposal(session_id, body, request, actor, None, result)
         return await persist_turn(
             request, actor, session_id, last, body.content, result
         )

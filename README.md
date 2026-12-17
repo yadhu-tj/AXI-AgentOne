@@ -270,7 +270,13 @@ session history. The session's `/close` endpoint closes it to new turns.
 Administrators can pause provider use with `PUT /api/axi/settings` and
 `{"enabled":false}`. The environment switch takes precedence.
 
-The adapter exposes seven read-only reporting tools, including project lists.
+The text adapter exposes [eight native tools](backend/app/modules/axi/native.py).
+Seven read projects, tasks, employees, workload, candidates and reports.
+Only `prepare_assignment` can request a reviewable draft. It cannot confirm one.
+The model interprets English, Malayalam, Manglish and mixed prompts. Live
+language quality remains unverified. Without a provider, limited local English
+lookups, explicit proposal commands and the structured form remain available.
+Ordinary assignment sentences have no offline parser.
 The text service runs one
 turn at a time per application process, with per-user turn limits, a shared
 provider call budget, and time limits for each turn. Run a single worker for a
@@ -282,9 +288,10 @@ After a direct task list, try “Who owns the second one?” followed by “When
 AXI looks up the displayed record again, even if its due date has changed the board order.
 References belong to one administrator and one open conversation. They expire after
 15 minutes of inactivity, independently of proposal expiry. A new list replaces the
-previous list. Counts and unstructured model answers clear structured focus.
-Only verified results supply references. For assignments, continue using names,
-codes or the structured draft until contextual drafting is connected.
+previous list. A clarification can retain multiple choices.
+Only verified results supply references. A candidate list belongs to one task.
+Use a name or ordinal when several people are listed. A contextual draft requires
+both `expected_sequence` and `client_request_id`.
 
 Text clients can send `expected_sequence` on the message POST. Use the last displayed
 message's `sequence_number`, or zero for an empty chat. A stale turn returns HTTP 409
@@ -296,7 +303,7 @@ with compact references. Use fictional data and an agreed budget for live tests.
 
 ### Assignment proposals
 
-In chat, try `Assign Demo Review accessibility to Demo Neel Varma`. AXI looks
+With a configured text provider, try `Assign Demo Review accessibility to Demo Neel Varma`. AXI looks
 up the task and employee, asks for clarification when it cannot identify one
 match, and puts any required project membership on the proposal for review.
 The assignment is applied only after confirmation.
@@ -319,7 +326,7 @@ through the session's messages endpoint. For a nonmember, use
 `propose add member and assign TSK-000001 to EMP-000002`. A client can also send
 the `proposal` object with `action_type`, `task_id`, and `employee_id` to use a
 structured selection. Include a UUID in `client_request_id` and reuse it when
-retrying the same proposal. Free-form reporting messages expose read-only tools.
+retrying the same proposal. A retry with the original text and request ID returns the saved draft without a second model call.
 
 The response includes a structured proposal for review. An administrator can
 have one pending proposal per AXI session. Proposals expire after 15 minutes.

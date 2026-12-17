@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import wave
 from datetime import UTC, datetime, timedelta
@@ -17,6 +18,7 @@ from app.core.config import Settings
 from app.core.database import Database
 from app.core.errors import AppError
 from app.main import create_app
+from app.modules.axi.provider import FunctionCall, ProviderTurn, ToolCall
 from app.modules.axi.speech import Transcript
 from app.modules.identity.security import SESSION_LIFETIME, issue_access
 from app.modules.models import (
@@ -339,15 +341,33 @@ async def test_axi_shared_candidate_reads(pending_api):
         named.evaluated.model_dump(mode="json"),
     ]
     chat = await new_session(client, admin)
+    agent = client._transport.app.state.axi
+    agent.provider = Script(
+        ("search_tasks", {"query": "Pending Task"}),
+        ("search_employees", {"query": "Asha"}),
+        ("prepare_assignment", {"task_ref": "T1", "employee_ref": "E1"}),
+        "Which Asha?",
+        ("evaluate_candidates", {"task_ref": "T1"}),
+        "Asha Rao is eligible.",
+    )
     ambiguous = await client.post(
         f"{chat}/messages",
         headers=admin,
         json={
             "content": "Assign Pending Task to Asha",
+            "expected_sequence": 0,
             "client_request_id": str(uuid4()),
         },
     )
-    assert ambiguous.status_code == 422
+    assert ambiguous.status_code == 201
+    assert "INVALID_TOOL_ARGUMENTS" in agent.provider.trace[-1]["content"]
+    assert "Asha Menon" in ambiguous.text and "Asha Rao" in ambiguous.text
+    ranked_reply = await client.post(
+        f"{chat}/messages", headers=admin, json={"content": "Who can take it?"}
+    )
+    assert ranked_reply.status_code == 201
+    candidates = json.loads(agent.provider.trace[-1]["content"])["candidates"]
+    assert [row["full_name"] for row in candidates] == ["Asha Rao"]
     async with db.sessions.begin() as session:
         assert (
             await session.scalar(
@@ -356,6 +376,29 @@ async def test_axi_shared_candidate_reads(pending_api):
                 .where(PendingAction.session_id == UUID(chat.rsplit("/", 1)[-1]))
             )
             == 0
+        )
+
+
+class Script:
+    def __init__(self, *steps):
+        self.steps = iter(enumerate(steps))
+        self.trace = []
+
+    async def complete(self, messages, tools):
+        index, step = next(self.steps)
+        self.trace.append(messages[-1])
+        if isinstance(step, AppError):
+            raise step
+        if isinstance(step, str):
+            return ProviderTurn(content=step)
+        name, args = step
+        return ProviderTurn(
+            tool_calls=[
+                ToolCall(
+                    id=str(index),
+                    function=FunctionCall(name=name, arguments=json.dumps(args)),
+                )
+            ]
         )
 
 
@@ -484,15 +527,54 @@ async def test_named_assignment_and_owned_chat_deletion(pending_api):
             "client_request_id": str(uuid4()),
         },
     )
-    assert bad.status_code == 422
-    assert bad.json()["error"]["code"] == "AXI_ASSIGNMENT_CLARIFICATION"
+    assert bad.status_code == 503
+    assert "Draft assignment" in bad.json()["error"]["message"]
+    agent = client._transport.app.state.axi
+    agent.provider = Script(
+        ("search_tasks", {"query": "Pending Task"}),
+        ("search_employees", {"query": "Pending Employee"}),
+        ("evaluate_candidates", {"task_ref": "T1", "employee_ref": "E1"}),
+        "Project membership venam.",
+        ("prepare_assignment", {"task_ref": "T1", "employee_ref": "E1"}),
+    )
+    read = await client.post(
+        f"{chat}/messages",
+        headers=admin,
+        json={
+            "content": "Pending Task Pending Employee-kku koduthaal pattumo?",
+            "expected_sequence": 0,
+        },
+    )
+    assert read.status_code == 201, read.text
+    assert "pending_action" not in read.json()
     payload = {
-        "content": "Give the Pending Task to Pending Employee.",
+        "content": "Enna avalkku assign cheytho",
         "client_request_id": str(uuid4()),
+        "expected_sequence": 2,
     }
     drafted = await client.post(f"{chat}/messages", headers=admin, json=payload)
     assert drafted.status_code == 201, drafted.text
     proposal = drafted.json()["pending_action"]
+    replay = await client.post(f"{chat}/messages", headers=admin, json=payload)
+    assert replay.json() == drafted.json()
+    conflict = await client.post(
+        f"{chat}/messages",
+        headers=admin,
+        json={**payload, "content": "Different request"},
+    )
+    assert conflict.status_code == 409
+    assert len(agent.provider.trace) == 5
+    assert len((await client.get(f"{chat}/messages", headers=admin)).json()) == 4
+    async with db.sessions() as session:
+        assert (await session.get(Task, task_id)).assigned_employee_id is None
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(AuditLog)
+                .where(AuditLog.pending_action_id == UUID(proposal["id"]))
+            )
+            == 1
+        )
     assert proposal["action_type"] == "ADD_MEMBER_AND_ASSIGN_TASK"
     assert (await client.delete(chat, headers=other_admin)).status_code == 404
     assert (await client.delete(chat, headers=admin)).status_code == 204
@@ -522,6 +604,16 @@ async def test_named_assignment_and_owned_chat_deletion(pending_api):
         assert (await session.get(Task, task_id)).assigned_employee_id is None
 
     chat = await new_session(client, admin)
+    agent.provider = Script(
+        ("search_tasks", {"query": "Pending Task"}),
+        ("search_employees", {"query": "Pending Employee"}),
+        ("prepare_assignment", {"task_ref": "T1", "employee_ref": "E1"}),
+    )
+    payload = {
+        "content": "Give the Pending Task to Pending Employee.",
+        "client_request_id": str(uuid4()),
+        "expected_sequence": 0,
+    }
     drafted = await client.post(f"{chat}/messages", headers=admin, json=payload)
     assert drafted.status_code == 201, drafted.text
     proposal = drafted.json()["pending_action"]
@@ -1228,7 +1320,7 @@ async def test_memory_isolation_and_expired_followup(pending_api):
             "client_request_id": str(uuid4()),
         },
     )
-    assert blocked.status_code == 422
+    assert blocked.status_code == 503
 
 
 @pytest.mark.asyncio
@@ -1269,3 +1361,41 @@ async def test_inflight_reply_cannot_replace_newer_context(pending_api, monkeypa
         row = await session.get(AxiSession, sid)
         assert row.context["workflow"]["focus_task_id"] == str(task_id)
         assert await router.last_sequence(session, sid) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_native_failure_and_unbound_references(pending_api):
+    client, db, _, (admin, *_), _, _ = pending_api
+    chat = await new_session(client, admin)
+    agent = client._transport.app.state.axi
+    error = AppError(429, "AXI_PROVIDER_RATE_LIMIT", "Limit reached.", retryable=True)
+    agent.provider = Script(
+        error,
+        error,
+        ("prepare_assignment", {"task_ref": "T1", "employee_ref": "E9"}),
+        "Which task and employee?",
+        "ശരി.",
+    )
+
+    async def ask(prompt):
+        return await client.post(
+            f"{chat}/messages",
+            headers=admin,
+            json={"content": prompt, "client_request_id": str(uuid4())},
+        )
+
+    failed = await ask("ഇന്ന് workload എങ്ങനെ?")
+    assert failed.status_code == 429 and "Draft assignment" in failed.text
+    assert "Pending Project" in (await ask("All the active projects.")).text
+    assert (await ask("Assign it to her")).json()[
+        "content"
+    ] == "Which task and employee?"
+    assert "INVALID_TOOL_ARGUMENTS" in agent.provider.trace[-1]["content"]
+    assert (await ask("അത് ആശയ്ക്ക് കൊടുക്കരുത്")).json()["content"] == "ശരി."
+    async with db.sessions() as session:
+        assert not await session.scalar(
+            select(PendingAction.id).where(
+                PendingAction.session_id == UUID(chat.split("/")[-1])
+            )
+        )

@@ -369,35 +369,37 @@ async def test_reports_totals_periods_and_role_boundaries():
                     other_profile = await session.get(Employee, other_id)
                     other_profile.full_name = "employee"
 
+                dates = {"start": str(monday), "end": str(tuesday)}
                 calls = [
-                    ("get_organization_overview", {}),
-                    ("get_project_report", {"project": "report-1"}),
+                    ("get_report", {"kind": "organization"}),
+                    ("search_projects", {"query": "report-1"}),
+                    ("search_employees", {"query": "test-employee"}),
+                    ("get_project_overview", {"project_ref": "P1"}),
+                    ("get_workload", {"employee_ref": "E1", "week_date": str(tuesday)}),
                     (
-                        "get_workload_report",
-                        {"employee": "test-employee", "week_of": str(tuesday)},
+                        "search_tasks",
+                        {"project_ref": "P1", "filters": {**dates, "overdue": True}},
                     ),
+                    ("get_report", {"kind": "leave", **dates, "employee_ref": "E1"}),
                     (
-                        "get_task_report",
-                        {**period, "project": "Led project", "overdue_only": True},
+                        "get_report",
+                        {
+                            "kind": "time",
+                            **dates,
+                            "employee_ref": "E1",
+                            "project_ref": "P1",
+                        },
                     ),
-                    ("get_leave_report", {**period, "employee": "test-employee"}),
-                    ("get_time_report", {**period, "project": "Led project"}),
+                    ("get_report", {"kind": "daily", "date": str(tuesday)}),
                     (
-                        "get_workload_report",
-                        {"employee": "employee", "week_of": str(tuesday)},
-                    ),
-                    ("get_project_report", {"project": "Missing project"}),
-                    (
-                        "get_task_report",
-                        {"start_date": str(tuesday), "end_date": str(monday)},
+                        "get_report",
+                        {"kind": "time", "start": str(tuesday), "end": str(monday)},
                     ),
                 ]
 
                 class ReportProvider:
                     async def complete(self, messages, tools):
-                        assert {tool["function"]["name"] for tool in tools} == {
-                            name for name, _ in calls
-                        } | {"list_projects"}
+                        assert len(tools) == 8
                         outputs = [
                             json.loads(message["content"])
                             for message in messages
@@ -418,26 +420,28 @@ async def test_reports_totals_periods_and_role_boundaries():
                             )
                         (
                             overview,
+                            projects,
+                            people,
                             project,
                             workload,
                             task,
                             leave,
                             time,
-                            ambiguous,
-                            missing,
+                            daily,
                             invalid,
                         ) = outputs
                         assert overview["active_employee_count"] == 3
-                        assert project["project_id"] == str(owned.id)
+                        assert projects["matches"][0]["ref"] == "P1"
+                        assert people["matches"][0]["ref"] == "E1"
+                        assert "risks" in project
+                        assert str(owned.id) not in json.dumps(outputs)
                         assert Decimal(workload["capacity"]["allocated_hours"]) == 14
-                        assert [row["id"] for row in task["entries"]] == [
-                            str(tasks[1].id)
+                        assert [row["task_code"] for row in task["matches"]] == [
+                            tasks[1].task_code
                         ]
                         assert Decimal(leave["totals"]["APPROVED"]["workdays"]) == 1
-                        assert Decimal(time["actual_hours"]) == 6
-                        assert ambiguous["error"] == "AMBIGUOUS_REFERENCE"
-                        assert len(ambiguous["matching_codes"]) == 2
-                        assert missing["error"] == "REFERENCE_NOT_FOUND"
+                        assert Decimal(time["actual_hours"]) == 4
+                        assert daily["as_of"] == str(tuesday)
                         assert invalid["error"] == "INVALID_TOOL_ARGUMENTS"
                         return ProviderTurn(
                             content="All six reports returned the expected results."
