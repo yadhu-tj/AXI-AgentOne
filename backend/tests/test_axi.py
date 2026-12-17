@@ -23,16 +23,20 @@ class FakeProvider:
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
         self.calls = 0
-        self.tool_name = "get_organization_overview"
+        self.tool_name = "get_report"
 
     async def complete(self, messages, tools):
         self.calls += 1
-        assert len(tools) == 7
-        assert all(
-            tool["function"]["name"].startswith("get_")
-            or tool["function"]["name"] == "list_projects"
-            for tool in tools
-        )
+        assert {item["function"]["name"] for item in tools} == {
+            "get_report",
+            "search_tasks",
+            "search_projects",
+            "search_employees",
+            "get_project_overview",
+            "get_workload",
+            "evaluate_candidates",
+            "prepare_assignment",
+        }
         if messages[-1]["role"] == "tool":
             assert json.loads(messages[-1]["content"])["employee_count"] == 0
             return ProviderTurn(content="There are no employees in this snapshot.")
@@ -43,7 +47,10 @@ class FakeProvider:
                 "tool_calls": [
                     {
                         "id": "fixture",
-                        "function": {"name": self.tool_name, "arguments": "{}"},
+                        "function": {
+                            "name": self.tool_name,
+                            "arguments": '{"kind":"organization"}',
+                        },
                     }
                 ],
             }

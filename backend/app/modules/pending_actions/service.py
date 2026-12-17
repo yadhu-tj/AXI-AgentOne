@@ -31,7 +31,6 @@ from app.modules.pending_actions.schemas import (
 )
 from app.modules.projects.membership import activate_membership
 from app.modules.projects.models import Project, ProjectMember
-from app.modules.search import match_reference
 from app.modules.tasks.assignment import (
     Candidate,
     evaluate,
@@ -255,37 +254,6 @@ async def resolve_codes(
     if employee_id is None:
         raise AppError(404, "EMPLOYEE_NOT_FOUND", "Employee code not found.")
     return task_id, employee_id
-
-
-async def resolve_assignment_names(
-    session: AsyncSession, task: str, employee: str
-) -> tuple[UUID, UUID]:
-    async def resolve(model, name, code, fragment, label):
-        search = fragment.removeprefix("the ") if label == "task" else fragment
-        matches = list(
-            await session.scalars(
-                select(model.id).where(match_reference(name, code, search)).limit(2)
-            )
-        )
-        if len(matches) != 1:
-            message = (
-                f"{label.title()} was not found."
-                if not matches
-                else f"More than one {label} matches. Use its full name or code."
-            )
-            raise AppError(
-                422,
-                "AXI_ASSIGNMENT_CLARIFICATION",
-                f"{message} You can also use Draft assignment to choose it.",
-            )
-        return matches[0]
-
-    return (
-        await resolve(Task, Task.title, Task.task_code, task, "task"),
-        await resolve(
-            Employee, Employee.full_name, Employee.employee_code, employee, "employee"
-        ),
-    )
 
 
 async def infer_assignment_type(
