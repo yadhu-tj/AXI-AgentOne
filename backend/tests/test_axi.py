@@ -27,8 +27,12 @@ class FakeProvider:
 
     async def complete(self, messages, tools):
         self.calls += 1
-        assert len(tools) == 6
-        assert all(tool["function"]["name"].startswith("get_") for tool in tools)
+        assert len(tools) == 7
+        assert all(
+            tool["function"]["name"].startswith("get_")
+            or tool["function"]["name"] == "list_projects"
+            for tool in tools
+        )
         if messages[-1]["role"] == "tool":
             assert json.loads(messages[-1]["content"])["employee_count"] == 0
             return ProviderTurn(content="There are no employees in this snapshot.")

@@ -327,6 +327,23 @@ async def test_reports_totals_periods_and_role_boundaries():
                     )
                 ).status_code == 404
 
+                filtered = await report(
+                    "time",
+                    admin,
+                    **period,
+                    employee_id=employee_id,
+                    project_id=owned.id,
+                )
+                assert filtered["log_count"] == 1
+                assert Decimal(filtered["actual_hours"]) == 4
+                assert Decimal(filtered["estimated_due_hours"]) == 6
+                assert (
+                    await client.get(
+                        "/api/reports/time",
+                        headers=lead,
+                        params={**period, "employee_id": employee_id},
+                    )
+                ).status_code == 403
                 time = await report("time", employee, **period, offset=2)
                 assert Decimal(time["actual_hours"]) == 7 and time["days"] == []
                 assert Decimal(time["estimated_due_hours"]) == 14
@@ -380,7 +397,7 @@ async def test_reports_totals_periods_and_role_boundaries():
                     async def complete(self, messages, tools):
                         assert {tool["function"]["name"] for tool in tools} == {
                             name for name, _ in calls
-                        }
+                        } | {"list_projects"}
                         outputs = [
                             json.loads(message["content"])
                             for message in messages
@@ -856,6 +873,10 @@ async def test_project_scope_lifecycle_and_task_cancellation():
                 assert (
                     await client.delete(f"{project}/members/{lead_id}", headers=lead)
                 ).status_code == 409
+                options = f"{project}/member-options"
+                assert (
+                    await client.get(options, headers=lead, params={"q": "other_lead"})
+                ).json() == []
                 assert (
                     await client.put(f"{project}/members/{other_id}", headers=lead)
                 ).status_code == 200
@@ -873,6 +894,16 @@ async def test_project_scope_lifecycle_and_task_cancellation():
                 assert (await client.get(project, headers=employee)).status_code == 200
                 assert (
                     await client.get(f"{project}/members", headers=employee)
+                ).status_code == 403
+                allowed = await client.get(
+                    options, headers=lead, params={"q": "employee"}
+                )
+                assert allowed.status_code == 200
+                assert [row["employee_id"] for row in allowed.json()] == [
+                    str(employee_id)
+                ]
+                assert (
+                    await client.get(options, headers=employee, params={"q": "lead"})
                 ).status_code == 403
 
                 body = {
@@ -959,6 +990,14 @@ async def test_project_scope_lifecycle_and_task_cancellation():
                 assert done.status_code == 200 and done.json()["completed_at"]
                 assert (await task_status("CANCELLED", lead)).status_code == 409
 
+                stale = await client.put(
+                    f"{project}/status",
+                    headers=lead,
+                    json={"status": "CANCELLED", "expected_cancel_count": 0},
+                )
+                assert stale.status_code == 409
+                assert stale.json()["error"]["code"] == "CANCELLATION_PREVIEW_CHANGED"
+
                 original_audit = projects.audit_project
 
                 def invalid_audit(
@@ -985,7 +1024,11 @@ async def test_project_scope_lifecycle_and_task_cancellation():
                 assert (await client.get(f"{tasks}/{second_id}", headers=lead)).json()[
                     "status"
                 ] == "TO_DO"
-                cancellation = await project_status("CANCELLED")
+                cancellation = await client.put(
+                    f"{project}/status",
+                    headers=lead,
+                    json={"status": "CANCELLED", "expected_cancel_count": 1},
+                )
                 assert cancellation.status_code == 200
                 results = {
                     task["id"]: task["status"]

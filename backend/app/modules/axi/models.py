@@ -28,6 +28,7 @@ class AxiSession(Entity, Created, Base):
     preferred_language: Mapped[str | None] = mapped_column(String(10))
     last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class AxiMessage(Entity, Created, Base):

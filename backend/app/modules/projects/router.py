@@ -4,7 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
@@ -69,6 +69,7 @@ class ProjectView(ProjectFields, LeadChange):
 
 class ProjectStatusChange(BaseModel):
     status: ProjectStatus
+    expected_cancel_count: int | None = Field(default=None, ge=0)
 
 
 class MemberView(BaseModel):
@@ -76,6 +77,17 @@ class MemberView(BaseModel):
     employee_id: UUID
     is_active: bool
     joined_at: datetime
+
+
+class MemberDetail(MemberView):
+    full_name: str
+    employee_code: str
+
+
+class MemberOption(BaseModel):
+    employee_id: UUID
+    full_name: str
+    employee_code: str
 
 
 def audit_project(session, request, actor, project, action, before=None, after=None):
@@ -241,19 +253,70 @@ async def list_members(
     actor: Actor,
     limit: Limit = 50,
     offset: Offset = 0,
-) -> list[MemberView]:
+) -> list[MemberDetail]:
     async with request.app.state.database.sessions() as session:
         project = await visible_project(session, project_id, actor)
         if not manages_project(actor.role, actor.employee_id, project):
             raise AppError(403, "FORBIDDEN", "This operation is forbidden.")
-        members = await session.scalars(
-            select(ProjectMember)
+        members = await session.execute(
+            select(ProjectMember, Employee.full_name, Employee.employee_code)
+            .join(Employee, Employee.id == ProjectMember.employee_id)
             .where(ProjectMember.project_id == project_id)
             .order_by(ProjectMember.employee_id)
             .offset(offset)
             .limit(limit)
         )
-        return [MemberView.model_validate(member) for member in members]
+        return [
+            MemberDetail(
+                **MemberView.model_validate(member).model_dump(),
+                full_name=name,
+                employee_code=code,
+            )
+            for member, name, code in members
+        ]
+
+
+@router.get("/{project_id}/member-options")
+async def member_options(
+    project_id: UUID,
+    request: Request,
+    actor: Actor,
+    q: Annotated[str, Query(min_length=1, max_length=150)],
+) -> list[MemberOption]:
+    search = q.strip()
+    async with request.app.state.database.sessions() as session:
+        project = await visible_project(session, project_id, actor)
+        if not manages_project(actor.role, actor.employee_id, project):
+            raise AppError(403, "FORBIDDEN", "This operation is forbidden.")
+        if not search:
+            return []
+        options = select(Employee.id, Employee.full_name, Employee.employee_code).where(
+            Employee.is_active.is_(True),
+            or_(
+                Employee.employee_code.icontains(search, autoescape=True),
+                Employee.full_name.icontains(search, autoescape=True),
+            ),
+        )
+        if actor.role == "TEAM_LEAD":
+            led_members = (
+                select(ProjectMember.employee_id)
+                .join(Project, Project.id == ProjectMember.project_id)
+                .where(
+                    Project.lead_employee_id == actor.employee_id,
+                    or_(
+                        ProjectMember.is_active.is_(True),
+                        ProjectMember.project_id == project_id,
+                    ),
+                )
+            )
+            options = options.where(Employee.id.in_(led_members))
+        rows = await session.execute(
+            options.order_by(Employee.full_name, Employee.id).limit(25)
+        )
+        return [
+            MemberOption(employee_id=id_, full_name=name, employee_code=code)
+            for id_, name, code in rows
+        ]
 
 
 @router.put("/{project_id}/members/{employee_id}")
@@ -344,6 +407,15 @@ async def change_status(
                         open_tasks.order_by(Task.id).with_for_update()
                     )
                 )
+                if (
+                    body.expected_cancel_count is not None
+                    and body.expected_cancel_count != len(tasks)
+                ):
+                    raise AppError(
+                        409,
+                        "CANCELLATION_PREVIEW_CHANGED",
+                        "The number of unfinished tasks changed. Review the updated count before cancelling.",
+                    )
                 await lock_assignees(session, tasks)
                 now = datetime.now(UTC)
                 for task in tasks:

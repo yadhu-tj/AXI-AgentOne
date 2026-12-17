@@ -27,7 +27,7 @@ export function Dashboard({ actor, navigate }) {
       ]} />
       <div className="dashboard-grid">
         <Panel title="Projects" action={<button className="link" onClick={() => navigate("projects")}>View board</button>}>
-          {projects.length ? <ul className="plain-list">{projects.slice(0, 6).map((project) => <li key={project.id}><div><strong>{project.name}</strong><small>{project.project_code} · Due {shortDate(project.due_date)}</small></div><Badge value={project.status} /></li>)}</ul> : <Empty>No projects in your workspace.</Empty>}
+          {projects.length ? <ul className="plain-list">{projects.slice(0, 6).map((project) => <li key={project.id}><div><a className="record-link" href={`#projects?${query({ project: project.id })}`}><strong>{project.name}</strong></a><small>{project.project_code} · Due {shortDate(project.due_date)}</small></div><Badge value={project.status} /></li>)}</ul> : <Empty>No projects in your workspace.</Empty>}
         </Panel>
         <Panel title="Task breakdown" action={<span className="muted">60-day due window</span>}>
           <StatusBars counts={tasks.totals.status_counts} />
@@ -46,12 +46,11 @@ function StatusBars({ counts }) {
 }
 
 function TaskTable({ entries }) {
-  return entries.length ? <div className="table-wrap"><table><thead><tr><th>Task</th><th>Status</th><th>Priority</th><th>Due</th><th>Estimate</th></tr></thead><tbody>
-    {entries.map((task) => <tr key={task.id}><td><strong>{task.title}</strong><small>{task.task_code}</small></td><td><Badge value={task.status} /></td><td>{title(task.priority)}</td><td>{shortDate(task.due_date)}</td><td>{hours(task.estimated_hours)}</td></tr>)}
+  return entries.length ? <div className="table-wrap"><table className="task-report-table"><thead><tr><th>Task</th><th>Status</th><th>Priority</th><th>Due</th><th>Estimate</th></tr></thead><tbody>
+    {entries.map((task) => <tr key={task.id}><td><a className="record-link" href={`#projects?${query({ project: task.project_id, task: task.id })}`}><strong>{task.title}</strong></a><small>{task.task_code}</small></td><td data-label="Status"><Badge value={task.status} /></td><td data-label="Priority">{title(task.priority)}</td><td data-label="Due">{shortDate(task.due_date)}</td><td data-label="Estimate">{hours(task.estimated_hours)}</td></tr>)}
   </tbody></table></div> : <Empty>No tasks match this period.</Empty>;
 }
 
-const initial = { start_date: businessDate(-30), end_date: businessDate(), week_of: businessDate() };
 export function Reports({ actor }) {
   const [kind, setKind] = useState("tasks");
   const [filters, setFilters] = useState(null);
@@ -59,7 +58,7 @@ export function Reports({ actor }) {
   const employees = useLoad((signal) => actor.role === "ADMIN" && kind === "workload" ? listAll("/api/workforce/employees", signal) : [], kind);
   return <>
     <Heading title="Reports">See delivery, capacity, leave, and actual hours within your access scope.</Heading>
-    <div className="tabs" aria-label="Report categories">{["tasks","projects","workload","leave","time", ...(actor.role === "ADMIN" ? ["organization"] : [])].map((item) => <button className={kind === item ? "selected" : ""} key={item} onClick={() => { setKind(item); setFilters(null); }}>{title(item)}</button>)}</div>
+    <div className="tabs" role="group" aria-label="Report categories">{["tasks","projects","workload","leave","time", ...(actor.role === "ADMIN" ? ["organization"] : [])].map((item) => <button className={kind === item ? "selected" : ""} aria-pressed={kind === item} key={item} onClick={() => { setKind(item); setFilters(null); }}>{title(item)}</button>)}</div>
     <Panel title={`${title(kind)} report`}>
       <Form label="Run report" key={kind} onSave={async (data) => {
         if (data.start_date && data.start_date > data.end_date) throw new Error("The end date must be on or after the start date.");
@@ -71,9 +70,9 @@ export function Reports({ actor }) {
         setFilters({ path: params ? `${path}?${params}` : path, id: Date.now() });
       }}>
         <div className="field-row">
-          {["tasks", "time", "leave"].includes(kind) && <><label>Start date<input type="date" name="start_date" required defaultValue={initial.start_date} /></label><label>End date<input type="date" name="end_date" required defaultValue={initial.end_date} /></label></>}
+          {["tasks", "time", "leave"].includes(kind) && <><label>Start date<input type="date" name="start_date" required defaultValue={businessDate(-30)} /></label><label>End date<input type="date" name="end_date" required defaultValue={businessDate(kind === "tasks" ? 30 : 0)} /></label></>}
           {["tasks", "time", "projects"].includes(kind) && <label>Project<select name="project_id" required={kind === "projects"}><option value="">{kind === "projects" ? "Select project" : "All visible projects"}</option>{projects.data?.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>}
-          {kind === "workload" && <><label>Week of<input type="date" name="week_of" defaultValue={initial.week_of} required /></label>{actor.role === "ADMIN" ?
+          {kind === "workload" && <><label>Week of<input type="date" name="week_of" defaultValue={businessDate()} required /></label>{actor.role === "ADMIN" ?
             <label>Employee<select name="employee_id" required><option value="">Select employee</option>{employees.data?.map((person) => <option key={person.id} value={person.id}>{person.full_name}</option>)}</select></label>
             : <label>Employee ID<input name="employee_id" defaultValue={actor.employee_id || ""} required readOnly={actor.role === "EMPLOYEE" && Boolean(actor.employee_id)} /></label>}</>}
         </div>

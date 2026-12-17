@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -15,7 +16,7 @@ from app.core.errors import AppError
 from app.core.unit_of_work import retry_transaction
 from app.modules.audit.models import AuditLog
 from app.modules.axi.models import AxiMessage
-from app.modules.axi.service import authorize_reasoning
+from app.modules.axi.service import authorize_reasoning, runtime_enabled
 from app.modules.axi.sessions import owned_session, require_open
 from app.modules.axi.speech import (
     Language,
@@ -44,6 +45,62 @@ VOICE = "AXI_VOICE_ENABLED"
 CONFIRMATION = "AXI_VOICE_CONFIRMATION_ENABLED"
 WINDOW = timedelta(seconds=15)
 NO_STORE = {"Cache-Control": "no-store"}
+RECORD_CODE = re.compile(r"\b(?:PRJ|TSK|EMP)-[0-9]{6,16}\b", re.IGNORECASE)
+
+
+def spoken_reply(content: str, *, include_codes: bool = False) -> str:
+    text = content.replace("**", "").strip()
+    if not include_codes:
+        without_codes = re.sub(
+            r"\(\s*(?:PRJ|TSK|EMP)-[0-9]{6,16}\s*\)", "", text, flags=re.IGNORECASE
+        )
+        without_codes = re.sub(
+            r"\s+[—–-]\s+(?=(?:PRJ|TSK|EMP)-[0-9]{6,16}\b)",
+            " ",
+            without_codes,
+            flags=re.IGNORECASE,
+        )
+        without_codes = RECORD_CODE.sub("", without_codes)
+        without_codes = re.sub(r"(^|\n)\s*(?:\d+[.)]\s*)?:\s*", r"\1", without_codes)
+        without_codes = re.sub(r"[ \t]{2,}", " ", without_codes).strip()
+        if re.search(r"[^\W\d_]", without_codes):
+            text = without_codes
+    return re.sub(r"(?m)^\s*(?:\d+[.)]|[-•])\s+", "", text).strip()
+
+
+class AxiCapabilities(BaseModel):
+    proposals: bool
+    text: bool
+    voice: bool
+    voice_confirmation: bool
+
+
+@router.get("/api/axi/capabilities")
+async def capabilities(
+    request: Request, response: Response, actor: Actor
+) -> AxiCapabilities:
+    enforce_role(actor, "ADMIN")
+    state = request.app.state
+    settings = state.settings
+    async with state.database.sessions() as session:
+        proposals = settings.axi_enabled and await runtime_enabled(session)
+        voice_setting = await session.get(SystemSetting, VOICE)
+        confirmation_setting = await session.get(SystemSetting, CONFIRMATION)
+    voice = bool(
+        proposals
+        and settings.axi_voice_enabled
+        and state.speech.provider is not None
+        and (voice_setting is None or voice_setting.value is True)
+    )
+    response.headers.update(NO_STORE)
+    return AxiCapabilities(
+        proposals=proposals,
+        text=proposals and state.axi.provider is not None,
+        voice=voice,
+        voice_confirmation=voice
+        and settings.axi_voice_confirmation_enabled
+        and (confirmation_setting is None or confirmation_setting.value is True),
+    )
 
 
 def provider_for(
@@ -168,7 +225,23 @@ async def synthesize(
                 "AXI_VOICE_LISTENING",
                 "Speech playback is blocked during voice confirmation.",
             )
-        content = message.content.replace("**", "").strip()
+        prompt = None
+        if RECORD_CODE.search(message.content):
+            prompt = await session.scalar(
+                select(AxiMessage.content)
+                .where(
+                    AxiMessage.session_id == session_id,
+                    AxiMessage.role == "USER",
+                    AxiMessage.sequence_number < message.sequence_number,
+                )
+                .order_by(AxiMessage.sequence_number.desc())
+                .limit(1)
+            )
+        include_codes = bool(
+            prompt
+            and re.search(r"\b(?:codes?|ids?|identifiers?)\b", prompt, re.IGNORECASE)
+        )
+        content = spoken_reply(message.content, include_codes=include_codes)
         if not content or len(content) > 2500 or speech_decision(content) is not None:
             raise AppError(
                 422,

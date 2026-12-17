@@ -2,14 +2,17 @@ from datetime import date
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
+from app.modules.identity.authorization import enforce_role
 from app.modules.identity.security import ActorContext
 from app.modules.projects.models import Project
+from app.modules.projects.router import ProjectStatus
 from app.modules.reporting import router as reports
+from app.modules.search import match_reference
 from app.modules.workforce.models import Employee
 
 Reference = Annotated[
@@ -23,6 +26,22 @@ class NoArguments(BaseModel):
 
 class ProjectArguments(NoArguments):
     project: Reference
+
+
+class ProjectListArguments(NoArguments):
+    status: ProjectStatus | None = None
+
+
+class ProjectListItem(BaseModel):
+    id: UUID = Field(exclude=True)
+    name: str
+    project_code: str
+    status: ProjectStatus
+
+
+class ProjectList(BaseModel):
+    total: int
+    projects: list[ProjectListItem]
 
 
 class WorkloadArguments(NoArguments):
@@ -48,6 +67,10 @@ class ProjectPeriodArguments(PeriodArguments):
     project: Reference | None = None
 
 
+class TimeArguments(ProjectPeriodArguments):
+    employee: Reference | None = None
+
+
 class TaskArguments(ProjectPeriodArguments):
     overdue_only: bool = False
 
@@ -61,14 +84,14 @@ async def resolve(session: AsyncSession, reference: str, *, employee: bool) -> U
         model, code, name = Employee, Employee.employee_code, Employee.full_name
     else:
         model, code, name = Project, Project.project_code, Project.name
-    value = reference.lower()
+    value = reference.strip().lower()
     match = await session.scalar(select(model.id).where(func.lower(code) == value))
     if match is not None:
         return match
     matches = list(
         await session.execute(
             select(model.id, code)
-            .where(func.lower(name) == value)
+            .where(match_reference(name, code, value))
             .order_by(code)
             .limit(6)
         )
@@ -92,6 +115,33 @@ async def organization(args: NoArguments, actor: ActorContext, session: AsyncSes
 async def project(args: ProjectArguments, actor: ActorContext, session: AsyncSession):
     return await reports.project_report(
         await resolve(session, args.project, employee=False), actor, session
+    )
+
+
+async def list_projects(
+    args: ProjectListArguments, actor: ActorContext, session: AsyncSession
+) -> ProjectList:
+    enforce_role(actor, "ADMIN")
+    statement = select(
+        Project.name,
+        Project.project_code,
+        Project.status,
+        func.count().over(),
+        Project.id,
+    )
+    if args.status:
+        statement = statement.where(Project.status == args.status)
+    rows = (
+        await session.execute(
+            statement.order_by(Project.project_code, Project.id).limit(12)
+        )
+    ).all()
+    return ProjectList(
+        total=rows[0][3] if rows else 0,
+        projects=[
+            ProjectListItem(id=project_id, name=name, project_code=code, status=status)
+            for name, code, status, _, project_id in rows
+        ],
     )
 
 
@@ -127,14 +177,19 @@ async def leave(args: LeaveArguments, actor: ActorContext, session: AsyncSession
     )
 
 
-async def time(
-    args: ProjectPeriodArguments, actor: ActorContext, session: AsyncSession
-):
+async def time(args: TimeArguments, actor: ActorContext, session: AsyncSession):
     project_id = (
         await resolve(session, args.project, employee=False) if args.project else None
     )
     return await reports.time_report(
-        actor, session, args.period(), project_id=project_id, limit=7
+        actor,
+        session,
+        args.period(),
+        project_id=project_id,
+        limit=7,
+        employee_id=await resolve(session, args.employee, employee=True)
+        if args.employee
+        else None,
     )
 
 
@@ -148,6 +203,11 @@ TOOLS = {
         ProjectArguments,
         project,
         "Project progress by exact name or project code.",
+    ),
+    "list_projects": (
+        ProjectListArguments,
+        list_projects,
+        "List current projects with names and statuses. Omit status for all projects or include a requested status.",
     ),
     "get_workload_report": (
         WorkloadArguments,
@@ -165,9 +225,9 @@ TOOLS = {
         "Leave counts and working days by status. Optional employee name or code.",
     ),
     "get_time_report": (
-        ProjectPeriodArguments,
+        TimeArguments,
         time,
-        "Logged and estimated hours in a date range, with up to seven daily rows. Optional project name or code.",
+        "Logged and estimated hours in a date range, with up to seven daily rows. Optional project and employee filters.",
     ),
 }
 

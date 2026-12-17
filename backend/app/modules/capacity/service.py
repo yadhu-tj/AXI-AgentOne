@@ -1,6 +1,8 @@
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
+from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -108,3 +110,46 @@ async def load_weekly_capacity(
     allocations = await estimated_hours_by_week(session, employee, monday, sunday)
     leaves = await approved_leave(session, employee, monday, sunday)
     return calculate_week(employee, monday, leaves, allocations.get(monday, ZERO))
+
+
+async def team_capacities(
+    session: AsyncSession,
+    employees: list[Employee],
+    week_of: date,
+    *,
+    exclude_task_id: UUID | None = None,
+) -> dict[UUID, WeeklyCapacity]:
+    """Batch the same week calculation for team reporting and candidate evaluation."""
+    if not employees:
+        return {}
+    ids = [employee.id for employee in employees]
+    monday = week_start(week_of)
+    sunday = week_end(monday)
+    leaves = defaultdict(list)
+    for leave in await session.scalars(
+        select(LeaveRequest).where(
+            LeaveRequest.employee_id.in_(ids),
+            LeaveRequest.status == "APPROVED",
+            LeaveRequest.start_date <= sunday,
+            LeaveRequest.end_date >= monday,
+        )
+    ):
+        leaves[leave.employee_id].append(leave)
+    totals = dict(
+        (
+            await session.execute(
+                select(Task.assigned_employee_id, func.sum(Task.estimated_hours))
+                .where(
+                    Task.id != exclude_task_id if exclude_task_id else True,
+                    Task.assigned_employee_id.in_(ids),
+                    Task.status != "CANCELLED",
+                    Task.due_date.between(monday, sunday),
+                )
+                .group_by(Task.assigned_employee_id)
+            )
+        ).all()
+    )
+    return {
+        e.id: calculate_week(e, monday, leaves[e.id], totals.get(e.id, ZERO))
+        for e in employees
+    }

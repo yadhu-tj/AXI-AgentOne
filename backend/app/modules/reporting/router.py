@@ -255,6 +255,7 @@ async def time_report(
     project_id: UUID | None = None,
     limit: Limit = 50,
     offset: Offset = 0,
+    employee_id: UUID | None = None,
 ) -> TimeReport:
     enforce_role(actor, "ADMIN", "TEAM_LEAD", "EMPLOYEE")
     time_filter = [
@@ -270,6 +271,12 @@ async def time_report(
         await visible_project(session, project_id, actor)
         time_filter.append(Project.id == project_id)
         task_filter.append(Project.id == project_id)
+    if employee_id is not None:
+        enforce_role(actor, "ADMIN")
+        if await session.get(Employee, employee_id) is None:
+            raise AppError(404, "EMPLOYEE_NOT_FOUND", "Employee not found.")
+        time_filter.append(TimeLog.employee_id == employee_id)
+        task_filter.append(Task.assigned_employee_id == employee_id)
     hours = (
         select(TimeLog.work_date, TimeLog.hours)
         .join(Task)

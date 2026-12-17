@@ -29,6 +29,7 @@ def visible_actions(actor: Actor):
         .where(
             PendingAction.requested_by == actor.user_id,
             AxiSession.user_id == actor.user_id,
+            AxiSession.deleted_at.is_(None),
         )
     )
 

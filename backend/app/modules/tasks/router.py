@@ -1,4 +1,3 @@
-from collections import defaultdict
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -21,7 +20,7 @@ from app.modules.projects.access import (
     require_manager,
     visible_project,
 )
-from app.modules.projects.models import Project, ProjectMember
+from app.modules.projects.models import Project
 from app.modules.tasks.assignment import (
     Candidate,
     close_assignment,
@@ -36,6 +35,7 @@ from app.modules.tasks.lifecycle import (
     validate_task_transition,
 )
 from app.modules.tasks.models import Task, TaskRequiredSkill, task_code_sequence
+from app.modules.tasks.recommendations import ranked_candidates, skills_for_tasks
 from app.modules.workforce.locking import lock_employees
 from app.modules.workforce.models import Employee, Skill
 
@@ -62,6 +62,7 @@ class TaskView(TaskFields):
     task_code: str
     project_id: UUID
     assigned_employee_id: UUID | None
+    assigned_employee_name: str | None = None
     status: TaskStatus
     completed_at: datetime | None
 
@@ -85,7 +86,9 @@ class AssignmentChange(BaseModel):
     override_reason: OverrideReason | None = None
 
 
-def task_view(task: Task, skill_ids: list[UUID]) -> TaskView:
+def task_view(
+    task: Task, skill_ids: list[UUID], assignee: str | None = None
+) -> TaskView:
     return TaskView(
         id=task.id,
         task_code=task.task_code,
@@ -97,6 +100,7 @@ def task_view(task: Task, skill_ids: list[UUID]) -> TaskView:
         due_date=task.due_date,
         required_skill_ids=skill_ids,
         assigned_employee_id=task.assigned_employee_id,
+        assigned_employee_name=assignee,
         status=task.status,
         completed_at=task.completed_at,
     )
@@ -114,21 +118,6 @@ def visible_tasks(project_id: UUID, actor: Actor):
             scope = or_(Project.lead_employee_id == actor.employee_id, scope)
         query = query.where(project_scope(actor), scope)
     return query
-
-
-async def skills_for_tasks(
-    session: AsyncSession, tasks: list[Task]
-) -> dict[UUID, list[UUID]]:
-    skills: dict[UUID, list[UUID]] = defaultdict(list)
-    if tasks:
-        rows = await session.execute(
-            select(TaskRequiredSkill.task_id, TaskRequiredSkill.skill_id)
-            .where(TaskRequiredSkill.task_id.in_([task.id for task in tasks]))
-            .order_by(TaskRequiredSkill.skill_id)
-        )
-        for task_id, skill_id in rows:
-            skills[task_id].append(skill_id)
-    return skills
 
 
 async def require_skills(session: AsyncSession, skill_ids: list[UUID]) -> None:
@@ -183,7 +172,26 @@ async def list_tasks(
             )
         )
         skills = await skills_for_tasks(session, tasks)
-        return [task_view(task, skills[task.id]) for task in tasks]
+        assignee_ids = {
+            task.assigned_employee_id for task in tasks if task.assigned_employee_id
+        }
+        names = (
+            dict(
+                (
+                    await session.execute(
+                        select(Employee.id, Employee.full_name).where(
+                            Employee.id.in_(assignee_ids)
+                        )
+                    )
+                ).all()
+            )
+            if assignee_ids
+            else {}
+        )
+        return [
+            task_view(task, skills[task.id], names.get(task.assigned_employee_id))
+            for task in tasks
+        ]
 
 
 @router.get("/{task_id}")
@@ -197,7 +205,18 @@ async def get_task(
         )
         if task is None:
             raise AppError(404, "TASK_NOT_FOUND", "Task not found.")
-        return task_view(task, (await skills_for_tasks(session, [task]))[task.id])
+        assignee = (
+            await session.scalar(
+                select(Employee.full_name).where(
+                    Employee.id == task.assigned_employee_id
+                )
+            )
+            if task.assigned_employee_id
+            else None
+        )
+        return task_view(
+            task, (await skills_for_tasks(session, [task]))[task.id], assignee
+        )
 
 
 @router.post("", status_code=201)
@@ -316,42 +335,7 @@ async def recommend(
     project_id: UUID, task_id: UUID, request: Request, actor: Actor
 ) -> list[Candidate]:
     async with request.app.state.database.sessions() as session:
-        project = await visible_project(session, project_id, actor)
-        if not manages_project(actor.role, actor.employee_id, project):
-            raise AppError(403, "FORBIDDEN", "This operation is forbidden.")
-        task = await session.scalar(
-            select(Task).where(Task.project_id == project_id, Task.id == task_id)
-        )
-        if task is None:
-            raise AppError(404, "TASK_NOT_FOUND", "Task not found.")
-        if project.status != "ACTIVE" or task.status in TERMINAL_TASKS:
-            raise AppError(
-                409, "TASK_NOT_ASSIGNABLE", "This task is unavailable for assignment."
-            )
-        query = select(Employee)
-        if actor.role != "ADMIN":
-            query = query.join(
-                ProjectMember, ProjectMember.employee_id == Employee.id
-            ).where(
-                ProjectMember.project_id == project_id,
-                ProjectMember.is_active.is_(True),
-            )
-        employees = list(await session.scalars(query))
-        skills = (await skills_for_tasks(session, [task]))[task.id]
-        candidates = await evaluate(
-            session, employees, task, task.due_date, task.estimated_hours, set(skills)
-        )
-        return sorted(
-            candidates,
-            key=lambda item: (
-                bool(set(item.reasons) - {"PROJECT_MEMBERSHIP_REQUIRED"}),
-                not item.project_member,
-                item.projected_utilization is None,
-                item.projected_utilization or Decimal(0),
-                -item.remaining_hours,
-                item.employee_code,
-            ),
-        )
+        return await ranked_candidates(session, actor, project_id, task_id)
 
 
 @router.put("/{task_id}/assignment")
