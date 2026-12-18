@@ -982,15 +982,6 @@ async def test_recovery(scene, case, monkeypatch):
     await s.effects()
 
 
-class UnrequestedProposal(Exception):
-    """A guessed handle created a draft without candidate selection."""
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=UnrequestedProposal,
-    reason="Q07 accepts a provider guess after ambiguous pronouns",
-)
 @pytest.mark.parametrize(
     "case", ["Q07-guess-him", "Q07-guess-her", "Q07-guess-avalkku"]
 )
@@ -1007,47 +998,79 @@ async def test_unselected_candidate(scene, case):
     assert len(s.results[-1]["candidates"]) == 2 and not s.results[-1]["top_member_tie"]
     assert (await s.workflow())["focus_employee_id"] is None
     word = case.split("-")[-1]
-    s.steps = [
+    reply = await s.ask(
+        f"Assign it to {word}.",
         ("prepare_assignment", dict(task_ref="T1", employee_ref="E1")),
-        "Which employee?",
-    ]
-    response = await s.client.post(
-        s.path + "/messages",
-        json=dict(
-            content=f"Assign it to {word}.",
-            client_request_id=str(uuid4()),
-            expected_sequence=4,
-        ),
+        expected_sequence=4,
     )
-    assert response.status_code == 201, response.text
-    if response.json()["pending_action_id"]:
-        await s.effects(expected="PENDING")
-        raise UnrequestedProposal(
-            "Provider selected first candidate without explicit disambiguation"
-        )
-    assert (await s.workflow())["awaiting"] == "employee"
+    assert reply["pending_action_id"] is None and "Which employee" in reply["content"]
+    display = await s.workflow()
+    assert display["awaiting"] == "employee" and display["focus_employee_id"] is None
     await s.effects()
 
 
-class MissingBriefing(Exception):
-    """The local provider has no briefing route."""
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=MissingBriefing,
-    reason="B10 returns AXI_DISABLED without a provider",
-)
 async def test_B10(scene):
     response = await scene.client.post(
         scene.path + "/messages", json={"content": "Brief me in two sentences."}
     )
     await scene.effects()
-    if (
-        response.status_code == 503
-        and response.json()["error"]["code"] == "AXI_DISABLED"
-    ):
-        raise MissingBriefing("Local briefing unavailable")
     assert response.status_code == 201, response.text
     answer = response.json()["content"]
     assert A in answer and B in answer and answer.count(".") <= 2
+
+
+@pytest.mark.parametrize("case", ["Q07-name", "Q07-wrong", "Q07-narrow", "Q07-code"])
+async def test_bound_employee_choice(scene, case):
+    s = scene
+    await s.focus()
+    await skill(s, "Neel Varma")
+    await s.ask(
+        "Who should take it?",
+        ("evaluate_candidates", dict(task_ref="T1")),
+        "Two options.",
+    )
+    first, second = s.results[-1]["candidates"]
+    assert first["full_name"] == ASHA
+    original = await s.workflow()
+    choice = {
+        "Q07-name": "Neel",
+        "Q07-code": second["employee_code"],
+        "Q07-wrong": "the second one",
+        "Q07-narrow": "her",
+    }[case]
+    steps = []
+    if case == "Q07-narrow":
+        steps.append(("search_employees", dict(query=ASHA)))
+    valid = case in ("Q07-name", "Q07-code")
+    steps.append(
+        (
+            "prepare_assignment",
+            dict(task_ref="T1", employee_ref="E2" if valid else "E1"),
+        )
+    )
+    answer = await s.ask(f"Assign it to {choice}.", *steps, expected_sequence=4)
+    if valid:
+        assert answer["pending_action"]["proposal"]["employee_name"] == "Neel Varma"
+        await s.effects(expected="PENDING")
+    else:
+        assert answer["pending_action_id"] is None
+        assert (await s.workflow())["shown_employee_ids"] == original[
+            "shown_employee_ids"
+        ]
+        await s.effects()
+
+
+async def test_B10_followup(scene):
+    s = scene
+    reply = await s.ask(
+        "Brief me in two sentences.",
+        AppError(429, "AXI_PROVIDER_RATE_LIMIT", "Limit reached."),
+    )
+    assert reply["content"].index(A) < reply["content"].index(B)
+    assert (await s.workflow())["shown_task_ids"] == [str(s.tasks[A]), str(s.tasks[B])]
+    assert B in (await s.ask("What about the second one?"))["content"]
+    await s.sql("update tasks set status='CANCELLED' where status='TO_DO'")
+    empty = await s.ask("Daily briefing")
+    assert empty["content"].count("none") == 2
+    assert not await s.workflow()
+    await s.effects()

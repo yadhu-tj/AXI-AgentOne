@@ -1,6 +1,6 @@
 # AXI handover · 18 December 2026
 
-**Phase 11.5 offline evaluation found a release blocker in candidate selection.** Read [context](PROJECT_CONTEXT.md) and the [locked design](../PROJECT%20.md%20Doc/08_agentic_intelligence_and_workflow_plan_v1.1.md). The design's implementation status predates these changes.
+**Phase 11.5 passed both offline gates after the Q07 and B10 fixes.** Read [context](PROJECT_CONTEXT.md) and the [locked design](../PROJECT%20.md%20Doc/08_agentic_intelligence_and_workflow_plan_v1.1.md). The design's implementation status predates these changes.
 
 ## Linux cloud handoff · 18 December 2026
 
@@ -12,9 +12,9 @@ Use the Phase 11.4 checkpoint on `working` (parent `92d0f50`) or a branch contai
 
 ### Phase 11.5 offline results · 18 December 2026
 
-The [scorecard and linked tests](PHASE_11_5.md) cover all 70 offline cases from baseline `6a2b7b2` on branch `phase-11.5-offline`. Database cases passed 40/40. Controlled agent cases passed 28/30. Q07 created unsolicited pending proposals when a scripted provider guessed the first candidate. Assignment and membership stayed intact. B10 returned 503 for a local briefing. All 30 live cases remain unscored in this run.
+The [scorecard and linked tests](PHASE_11_5.md) cover all 70 offline cases on `phase-11.5-offline`. At `d4afaf1`, provider guesses could create unsolicited proposals and local briefings returned 503. AXI now checks selection against the original candidate list and serves a two-sentence local briefing with ordered references. Unrecognized selections prompt clarification. Explicit confirmation remains required.
 
-The Linux run used Python 3.12, isolated Compose PostgreSQL 18, Node 24 and system Chromium. The original 82 backend tests passed. The expanded suite reported 166 passes, four strict expected failures and zero skips. Running the matrix with `--runxfail` exposed the same four failures across two parent cases. Ruff, Alembic check, two frontend unit tests, 18 mocked browser checks and the build passed. FastAPI emitted a telemetry deprecation warning and Vite warned about dependency directives.
+The rerun used Python 3.12 and isolated Compose PostgreSQL 18. All 93 variants passed across 40 database and 30 controlled agent cases. All 175 backend tests and Ruff checks passed. FastAPI emitted a telemetry deprecation warning. All 30 live cases remain unscored. The previous frontend run with Node 24 and system Chromium passed two unit tests, 18 mocked browser checks and the build.
 
 ## Local checkpoint and dependencies
 
@@ -26,7 +26,7 @@ Local verification used the ignored Python 3.12 environment under `.local/venv31
 
 Session workflow state now uses the existing JSONB column. The turn transaction binds displayed IDs to the user, chat, sequence and observation time. Direct task and project lists preserve rendered order. A verified proposal records its task and employee. Follow-up task lookups refresh current data. Unknown versions, expired focus, cross-session references and stale responses cannot restore focus. The text client sends the viewed sequence and preserves the draft on conflict. Approval, retry and audit paths remain independent.
 
-Verification on 17 December used no live providers. Before edits 57 backend tests passed. After edits 63 backend tests passed on disposable PostgreSQL, Alembic detected no pending changes and Ruff checks passed. Two frontend unit tests and 14 mocked Playwright cases passed. Vite built with lucide-react directive warnings. Playwright finished after stopping its lingering temporary Vite process on port 3092. Live speech, live text evaluation and the separate seeded demo walkthrough were skipped.
+Verification on 17 December used no live providers. Before edits 57 backend tests passed. After edits 63 backend tests passed on disposable PostgreSQL, Alembic detected no pending changes and All 175 backend tests and Ruff checks passed. FastAPI emitted a telemetry deprecation warning. Two frontend unit tests and 14 mocked Playwright cases passed. Vite built with lucide-react directive warnings. Playwright finished after stopping its lingering temporary Vite process on port 3092. Live speech, live text evaluation and the separate seeded demo walkthrough were skipped.
 
 ## Phase 11.3 offline work · 17 December 2026
 
@@ -55,7 +55,7 @@ All routes had zero corrections. Board used one navigation. Guided and chat open
 ## Remaining work
 
 1. Keep voice paused. Agree on a live text budget before any provider evaluation. Check unscripted language, stale references, ambiguous choices, negation and hypothetical prompts.
-2. Require explicit selection when multiple candidates are displayed. Preserve valid ordered references and recheck eligibility. Add offline briefing support. Rerun the failed cases and full matrix before live evaluation. Leave main and PR creation to the owner.
+2. Review regional wording and agree on a budget for the live matrix. Start with R01, Q08, Q09, A01 and A14 on fictional data. Leave main and PR creation to the owner.
 
 ## Fresh session check
 
@@ -63,4 +63,4 @@ Paste this into a new session opened at the repository root.
 
 > Read AGENTS.md and follow the linked AXI documentation. Inspect Git status, untracked files, history, code, migrations and tests without editing files, starting services or calling providers. Explain the product, trace an assignment from chat to audit, identify which decisions must survive, distinguish implemented features from plans, and list verification gaps. Point out stale documentation and propose the next test with source paths. Wait for my approval before implementation.
 
-Check that the answer identifies the 11.5 offline results and Q07 blocker, preserves explicit approval, recognizes the paused voice work, distinguishes scripted coverage from live evidence and warns about local-only files. A fresh session should derive these answers from the repository alone.
+Check that the answer identifies the 11.5 offline results and Q07 fix, preserves explicit approval, recognizes the paused voice work, distinguishes scripted coverage from live evidence and warns about local-only files. A fresh session should derive these answers from the repository alone.

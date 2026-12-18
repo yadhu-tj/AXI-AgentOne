@@ -13,6 +13,7 @@ from app.core.calendar import IST
 from app.core.config import Settings
 from app.core.database import Database
 from app.core.errors import AppError
+from app.modules.axi import reads
 from app.modules.axi.memory import Display, TurnResult
 from app.modules.axi.native import TOOL_SCHEMAS, TOOLS, Draft, NativeTurn
 from app.modules.axi.provider import TextProvider
@@ -279,6 +280,59 @@ async def answer_task_question(
     )
 
 
+async def daily_briefing(session, actor):
+    overview = await reads.get_daily_overview(session, actor, datetime.now(IST).date())
+    shown = []
+    lines = []
+    for label, group in (
+        ("Overdue", overview.overdue),
+        ("Due today", overview.due_today),
+    ):
+        examples = []
+        for task in group.examples[:3]:
+            shown.append(task.id)
+            owner = " (unassigned)" if task.assigned_employee_id is None else ""
+            examples.append(f"{len(shown)}) {task.title}{owner}")
+        if group.total > len(examples):
+            examples.append(f"and {group.total - len(examples)} more")
+        summary = ", ".join(examples) or "none"
+        lines.append(f"{label} — {summary}.")
+    return TurnResult("\n".join(lines), ["daily_overview"], Display.tasks(shown))
+
+
+async def matches_employee_choice(session, actor, prompt, display, employee_id):
+    """Check a proposed employee against the user's selection in the original list."""
+    choice = " ".join(prompt.casefold().split()).rstrip(".!?")
+    # Only a standalone selection or the destination can identify a candidate.
+    choice = choice.rsplit(" to ", 1)[-1].removesuffix(" please").rstrip(",")
+    ordinal = choice.removeprefix("the ").removesuffix(" one")
+    ids = display.shown_employee_ids
+    if ordinal == "last":
+        return employee_id == ids[-1]
+    if ordinal in ORDINALS:
+        return display.resolve(f"E{ORDINALS.index(ordinal) + 1}", "E") == employee_id
+    number = re.fullmatch(r"(?:number |#)?([1-9]\d*)", ordinal)
+    if number:
+        return display.resolve("E" + number[1], "E") == employee_id
+    if choice in {"", "him", "her", "avalkku", "them", "that one"}:
+        return False
+    total, matches = await reads.search_employees(session, actor, choice)
+    return total == 1 and matches[0].id == employee_id
+
+
+async def verify_draft_choice(session, actor, prompt, display, draft, used):
+    # A lookup can narrow the working list. Bind selections to the original display.
+    if len(display.shown_employee_ids) <= 1 or await matches_employee_choice(
+        session, actor, prompt, display, draft.employee_id
+    ):
+        return draft
+    return TurnResult(
+        "Which employee? Please give a name, employee code or list number.",
+        sorted(used),
+        display.model_copy(update={"awaiting": "employee", "focus_employee_id": None}),
+    )
+
+
 async def reference_view(session: AsyncSession, display: Display) -> dict:
     """Refresh identities under admin authorization. Preserve slots even on missing records."""
     data = {}
@@ -415,6 +469,15 @@ class TextAgent:
 
     async def local_answer(self, database, actor, prompt, display):
         question = " ".join(prompt.casefold().replace("’", "'").split()).rstrip("?.!")
+        if question in {
+            "brief me",
+            "daily briefing",
+            "brief me in two sentences",
+            "brief me in 2 sentences",
+        }:
+            async with database.reporting_sessions.begin() as session:
+                await authorize_reasoning(session, actor)
+                return await daily_briefing(session, actor)
         task_question = TASK_QUESTION.fullmatch(question)
         if task_question:
             async with database.reporting_sessions.begin() as session:
@@ -625,7 +688,9 @@ class TextAgent:
                             else:
                                 response = await state.run(args, actor, session)
                                 if isinstance(response, Draft):
-                                    return response
+                                    return await verify_draft_choice(
+                                        session, actor, prompt, display, response, used
+                                    )
                                 cache[key] = response
                                 progress = True
                         except ValueError:
