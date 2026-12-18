@@ -1443,3 +1443,78 @@ async def test_provider_turn_limit_still_allows_local_fallback(pending_api):
     assert "Pending Project" in (await ask("All the active projects.")).text
     assert (await ask("Help")).json()["error"]["code"] == "AXI_TURN_LIMIT"
     assert len(agent.provider_calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+async def test_phase115_A06(pending_api, monkeypatch):
+    """Use committed rows and separate request transactions for the B/Asha race."""
+    client, db, _, (admin, other_login, *_), ids, suffix = pending_api
+    task_id, employee_id, project_id = ids
+    now = datetime(2026, 12, 9, 10, tzinfo=IST)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(pending, "datetime", Clock)
+    async with db.sessions.begin() as session:
+        project = await session.get(Project, project_id)
+        project.name = "Billing Platform"
+        project.start_date = now.date() - timedelta(days=14)
+        project.due_date = now.date() + timedelta(days=2)
+        employee = await session.get(Employee, employee_id)
+        employee.full_name = "Asha Menon"
+        employee.joining_date = project.start_date
+        task = await session.get(Task, task_id)
+        task.title = "Document subscription upgrade edge cases"
+        task.estimated_hours = 4
+        task.due_date = now.date()
+        session.add(
+            ProjectMember(
+                project_id=project_id,
+                employee_id=employee_id,
+                added_by=project.created_by,
+                joined_at=now,
+            )
+        )
+    chat = await new_session(client, admin)
+    draft = await client.post(
+        f"{chat}/messages",
+        headers=admin,
+        json={
+            "content": f"propose assign TSK-{suffix} to EMP-{suffix}",
+            "client_request_id": str(uuid4()),
+        },
+    )
+    assert draft.status_code == 201, draft.text
+    aid = UUID(draft.json()["pending_action_id"])
+    path = f"/api/pending-actions/{aid}/confirm"
+    responses = await asyncio.wait_for(
+        asyncio.gather(*(client.post(path, headers=h) for h in (admin, other_login))),
+        timeout=15,
+    )
+    assert all(
+        r.status_code == 200 and r.json()["status"] == "EXECUTED" for r in responses
+    )
+    assert responses[0].json() == responses[1].json()
+    async with db.sessions() as session:
+        assert (await session.get(Task, task_id)).assigned_employee_id == employee_id
+        assert (
+            await session.scalars(
+                select(TaskAssignmentHistory.employee_id).where(
+                    TaskAssignmentHistory.task_id == task_id
+                )
+            )
+        ).all() == [employee_id]
+        events = (
+            await session.scalars(
+                select(AuditLog.action).where(AuditLog.pending_action_id == aid)
+            )
+        ).all()
+        assert sorted(events) == [
+            "PENDING_ACTION_CREATED",
+            "PENDING_ACTION_EXECUTED",
+            "TASK_ASSIGNMENT_CHANGED",
+        ]

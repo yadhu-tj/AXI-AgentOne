@@ -472,7 +472,7 @@ test("stale chat refreshes without replaying the user's question", async ({ page
 });
 
 // Isolate UI effort from provider latency. Each route starts with the same unassigned task.
-for (const path of ["board", "guided", "chat"]) {
+for (const path of ["board", "guided", "chat", "reject"]) {
   test(`offline assignment via ${path}`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const ops = await stub(page);
@@ -480,7 +480,8 @@ for (const path of ["board", "guided", "chat"]) {
     const title = "Document subscription upgrade edge cases";
     const name = "Asha Menon";
     const history = [];
-    let pending = false, assigned = false, approvals = 0;
+    const guided = path === "guided" || path === "reject";
+    let pending = false, assigned = false, approvals = 0, rejections = 0;
     const prompts = ["What's pending today?", "അത് ആർക്കു കൊടുക്കാം?", "Enna avalkku assign cheytho"];
     await page.route("**/api/**", async route => {
       const request = route.request();
@@ -498,9 +499,9 @@ for (const path of ["board", "guided", "chat"]) {
         if (request.method() === "GET") return reply(history);
         const turn = request.postDataJSON();
         const index = history.length / 2;
-        if (path === "guided") expect(turn.proposal).toMatchObject({ task_id: "t1", employee_id: "e1" });
+        if (guided) expect(turn.proposal).toMatchObject({ task_id: "t1", employee_id: "e1" });
         else expect(turn).toMatchObject({ content: prompts[index], expected_sequence: history.length });
-        pending = path === "guided" || index === 2;
+        pending = guided || index === 2;
         for (const [role, content] of [["USER", turn.content], ["ASSISTANT", pending ? "Proposal ready" : [title, name][index]]]) {
           history.push({ id: String(history.length), sequence_number: history.length + 1, role, content });
         }
@@ -508,6 +509,12 @@ for (const path of ["board", "guided", "chat"]) {
       }
       if (url.endsWith("/pending-actions")) return reply(pending ? [{ ...proposal, status: assigned ? "EXECUTED" : "PENDING",
         proposal: { ...proposal.proposal, task_title: title, employee_name: name, projected_remaining_hours: "26" } }] : []);
+      if (url.endsWith("/a1/reject")) {
+        expect(pending && !assigned).toBe(true);
+        rejections++;
+        pending = false;
+        return reply({ status: "REJECTED" });
+      }
       if (url.endsWith("/a1/confirm")) {
         expect(pending && !assigned).toBe(true);
         approvals++;
@@ -533,7 +540,7 @@ for (const path of ["board", "guided", "chat"]) {
       await click("button", "Update assignment");
     } else {
       await click("link", "AXI assistant");
-      if (path === "guided") {
+      if (guided) {
         await click("button", "Draft assignment");
         await page.locator("#assignment-project").selectOption("p1");
         await page.locator("#assignment-task").selectOption("t1");
@@ -551,9 +558,16 @@ for (const path of ["board", "guided", "chat"]) {
       const confirm = page.getByRole("button", { name: "Confirm", exact: true });
       await expect(confirm).toBeVisible();
       expect(assigned).toBe(false);
-      await confirm.click();
+      if (path === "reject") await click("button", "Reject");
+      else await confirm.click();
       await expect(confirm).toHaveCount(0);
       await board();
+    }
+    if (path === "reject") {
+      await expect(card).toBeVisible();
+      await expect(card).not.toContainText(name);
+      expect({ rejections, approvals, assigned }).toEqual({ rejections: 1, approvals: 0, assigned: false });
+      return;
     }
     await expect(card).toContainText(name);
     const elapsed = Date.now() - start;

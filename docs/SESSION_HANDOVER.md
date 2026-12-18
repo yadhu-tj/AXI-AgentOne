@@ -1,6 +1,6 @@
 # AXI handover · 18 December 2026
 
-**Phase 11.4 passed offline workflows. Next is Phase 11.5 evaluation.** Read [context](PROJECT_CONTEXT.md) and the [locked design](../PROJECT%20.md%20Doc/08_agentic_intelligence_and_workflow_plan_v1.1.md). The design's implementation status predates these changes.
+**Phase 11.5 offline evaluation found a release blocker in candidate selection.** Read [context](PROJECT_CONTEXT.md) and the [locked design](../PROJECT%20.md%20Doc/08_agentic_intelligence_and_workflow_plan_v1.1.md). The design's implementation status predates these changes.
 
 ## Linux cloud handoff · 18 December 2026
 
@@ -10,9 +10,11 @@ Use the Phase 11.4 checkpoint on `working` (parent `92d0f50`) or a branch contai
 2. In the task run `bash backend/scripts/cloud-test.sh`. This checks Ruff, creates a temporary loopback PostgreSQL cluster with separate roles, migrates, checks schema drift, runs pytest and removes the cluster. Use a clean checkout without backend/.env. No Docker, shared database or API keys. Pass pytest options such as `-k phase114` for focused runs. Report skips separately. The scripts were syntax checked on Windows. Their Linux execution still needs verification.
 3. Optional frontend checks run from frontend with `npm test`, `npm run build` and `npm run test:browser`. Browser tests use mocked responses. Keep network access to providers disabled.
 
-### First task for Phase 11.5
+### Phase 11.5 offline results · 18 December 2026
 
-Read AGENTS.md and the [v1.1 matrix](../PROJECT%20.md%20Doc/08a_axi_text_evaluation_v1.1.md). Verify the checkpoint and establish the test baseline. Map all 40 DB and 30 controlled agent cases to executable evidence. Implement missing offline cases using fictional fixtures, including each required variant. Score each parent once. Record failures, skips and untested claims separately. The 82 regression tests are not the 70 matrix cases. Leave the 30 live cases unscored for this run. No live providers, voice, real data or automatic approvals. Preserve the explicit Confirm boundary. Update this handover and summarize the results. Leave main and PR creation to the owner.
+The [scorecard and linked tests](PHASE_11_5.md) cover all 70 offline cases from baseline `6a2b7b2` on branch `phase-11.5-offline`. Database cases passed 40/40. Controlled agent cases passed 28/30. Q07 created unsolicited pending proposals when a scripted provider guessed the first candidate. Assignment and membership stayed intact. B10 returned 503 for a local briefing. All 30 live cases remain unscored in this run.
+
+The Linux run used Python 3.12, isolated Compose PostgreSQL 18, Node 24 and system Chromium. The original 82 backend tests passed. The expanded suite reported 166 passes, four strict expected failures and zero skips. Running the matrix with `--runxfail` exposed the same four failures across two parent cases. Ruff, Alembic check, two frontend unit tests, 18 mocked browser checks and the build passed. FastAPI emitted a telemetry deprecation warning and Vite warned about dependency directives.
 
 ## Local checkpoint and dependencies
 
@@ -53,7 +55,7 @@ All routes had zero corrections. Board used one navigation. Guided and chat open
 ## Remaining work
 
 1. Keep voice paused. Agree on a live text budget before any provider evaluation. Check unscripted language, stale references, ambiguous choices, negation and hypothetical prompts.
-2. **11.5** Follow the [evaluation matrix](../PROJECT%20.md%20Doc/08a_axi_text_evaluation_v1.1.md) with [fictional data](../backend/tests/axi_phase11.sql). Score 40 database, 30 controlled agent and 30 live cases separately. Five initial scenarios were attempted, including a budget-blocked case. The previous session reported 25 live conversations outstanding. No full pass rate exists. Track language failures, latency, tokens and interaction effort. Revisit voice only after separate review.
+2. Require explicit selection when multiple candidates are displayed. Preserve valid ordered references and recheck eligibility. Add offline briefing support. Rerun the failed cases and full matrix before live evaluation. Leave main and PR creation to the owner.
 
 ## Fresh session check
 
@@ -61,4 +63,4 @@ Paste this into a new session opened at the repository root.
 
 > Read AGENTS.md and follow the linked AXI documentation. Inspect Git status, untracked files, history, code, migrations and tests without editing files, starting services or calling providers. Explain the product, trace an assignment from chat to audit, identify which decisions must survive, distinguish implemented features from plans, and list verification gaps. Point out stale documentation and propose the next test with source paths. Wait for my approval before implementation.
 
-Check that the answer identifies the 11.4 offline boundary, preserves explicit approval, recognizes the paused voice work, distinguishes scripted coverage from live evidence and warns about local-only files. A fresh session should derive these answers from the repository alone.
+Check that the answer identifies the 11.5 offline results and Q07 blocker, preserves explicit approval, recognizes the paused voice work, distinguishes scripted coverage from live evidence and warns about local-only files. A fresh session should derive these answers from the repository alone.
