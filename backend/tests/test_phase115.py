@@ -1074,3 +1074,64 @@ async def test_B10_followup(scene):
     assert empty["content"].count("none") == 2
     assert not await s.workflow()
     await s.effects()
+
+
+@pytest.mark.parametrize("narrow", [False, True])
+async def test_new_shortlist_cannot_draft_in_the_same_turn(scene, narrow):
+    s = scene
+    await s.focus()
+    await skill(s, "Neel Varma")
+    steps = [("evaluate_candidates", dict(task_ref="T1"))]
+    if narrow:
+        steps.append(("search_employees", dict(query=ASHA)))
+    steps.append(("prepare_assignment", dict(task_ref="T1", employee_ref="E1")))
+    answer = await s.ask("Who can take it?", *steps, expected_sequence=2)
+    assert answer["pending_action_id"] is None
+    assert "1. Asha Menon" in answer["content"] and "2. Neel Varma" in answer["content"]
+    display = await s.workflow()
+    assert display["awaiting"] == "employee" and display["focus_employee_id"] is None
+    await s.effects()
+    draft = await s.ask(
+        "രണ്ടാമത്തെ ആളിന് കൊടുക്കൂ",
+        ("prepare_assignment", dict(task_ref="T1", employee_ref="E2")),
+        expected_sequence=4,
+    )
+    assert draft["pending_action"]["proposal"]["employee_name"] == "Neel Varma"
+    await s.effects(expected="PENDING")
+
+
+@pytest.mark.parametrize(
+    ("prompt", "handle", "accepted"),
+    [
+        ("Neelinu assign cheytho", "E2", True),
+        ("randamathe aalkku assign cheytho", "E2", True),
+        ("രണ്ടാമത്തേത്", "E2", True),
+        ("രണ്ടാമത്തെ ആളിന് കൊടുക്കൂ", "E1", False),
+        ("avalkku assign cheytho", "E1", False),
+        ("അവൾക്ക് കൊടുക്കൂ", "E1", False),
+        ("രണ്ടാമത്തെ ആളിന് കൊടുക്കരുത്", "E2", False),
+        ("Neelinu assign cheythaal pattumo?", "E2", False),
+        ("മൂന്നാമത്തേത്", "E2", False),
+    ],
+)
+async def test_multilingual_candidate_choices(scene, prompt, handle, accepted):
+    s = scene
+    await s.focus()
+    await skill(s, "Neel Varma")
+    await s.ask(
+        "Who should take it?",
+        ("evaluate_candidates", dict(task_ref="T1")),
+        "Two options.",
+    )
+    answer = await s.ask(
+        prompt,
+        ("prepare_assignment", dict(task_ref="T1", employee_ref=handle)),
+        expected_sequence=4,
+    )
+    if accepted:
+        assert answer["pending_action"]["proposal"]["employee_name"] == "Neel Varma"
+        await s.effects(expected="PENDING")
+    else:
+        assert answer["pending_action_id"] is None
+        assert (await s.workflow())["focus_employee_id"] is None
+        await s.effects()

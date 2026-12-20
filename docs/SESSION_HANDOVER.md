@@ -2,6 +2,12 @@
 
 **Phase 11.5 passed both offline gates after the Q07 and B10 fixes.** Read [context](PROJECT_CONTEXT.md) and the [locked design](../PROJECT%20.md%20Doc/08_agentic_intelligence_and_workflow_plan_v1.1.md). The design's implementation status predates these changes.
 
+## Phase 11.5 draft follow-up
+
+Local changes on `phase-11.5-offline` in the attached worktree build on `066e7fb`. The isolated Windows PostgreSQL run passed all 186 backend tests, including 11 new scripted regression cases. Alembic reported no pending operations, Ruff lint and formatting passed, and the temporary PostgreSQL server stopped after the run. The test run used Python 3.12 and the ignored Windows PostgreSQL wrapper from the original checkout. No migration or dependency changes. Browser, live text and speech runs were skipped.
+
+The server now requires a later choice when a provider tries to draft from a newly generated multi-person shortlist. An intervening lookup cannot erase that requirement. A bounded choice check covers examples such as “രണ്ടാമത്തെ ആളിന് കൊടുക്കൂ” and “Neelinu assign cheytho.” Ambiguous pronouns, unsupported phrases and mismatched handles request clarification in the tested cases. Confirmation remains independent. The scripted tests exercise the guard with supplied calls. Broader Malayalam and Manglish interpretation still requires the budgeted live evaluation. Review the local diff before publishing it.
+
 ## Linux cloud handoff · 18 December 2026
 
 Use the Phase 11.4 checkpoint on `working` (parent `92d0f50`) or a branch containing it. Verify that `backend/scripts/cloud-test.sh` and `test_phase114_connected_workflows` exist. Earlier Windows paths below are historical. The ignored environments, database, credentials and installed Chrome are unnecessary.

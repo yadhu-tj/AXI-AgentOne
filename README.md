@@ -297,9 +297,11 @@ order. Compatible workload and report checks retain the task and candidate
 list. Approval still checks current eligibility. A clarification can retain multiple choices.
 Only verified results supply references. A candidate list belongs to one task.
 After several candidates appear, select a unique name, employee code or list
-position. For example, use “Assign it to Neel” or “The second one.” AXI checks
-the proposed target against the selection and asks for clarification on a mismatch. A contextual draft requires
-both `expected_sequence` and `client_request_id`.
+position. AXI shows a fresh shortlist and waits for a selection before drafting.
+Examples include “Assign it to Neel,” “രണ്ടാമത്തെ ആളിന് കൊടുക്കൂ” and
+“Neelinu assign cheytho.” The shortlist check supports a bounded set of choices
+and asks for clarification if it cannot verify the target. A contextual draft
+requires both `expected_sequence` and `client_request_id`.
 
 Text clients can send `expected_sequence` on the message POST. Use the last displayed
 message's `sequence_number`, or zero for an empty chat. A stale turn returns HTTP 409

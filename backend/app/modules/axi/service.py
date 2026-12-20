@@ -4,6 +4,7 @@ import re
 from collections import deque
 from datetime import date, datetime, timedelta
 from time import monotonic
+from unicodedata import normalize
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -300,37 +301,104 @@ async def daily_briefing(session, actor):
     return TurnResult("\n".join(lines), ["daily_overview"], Display.tasks(shown))
 
 
+# These aliases only identify a person in a verified shortlist. The model
+# still interprets the request and decides whether to call prepare_assignment.
+CHOICE_ORDINALS = {
+    "ആദ്യത്തേത്": 1,
+    "ഒന്നാമത്തെ ആൾ": 1,
+    "രണ്ടാമത്തേത്": 2,
+    "രണ്ടാമത്തെ ആൾ": 2,
+    "രണ്ടാമത്തെ ആളിന്": 2,
+    "മൂന്നാമത്തേത്": 3,
+    "മൂന്നാമത്തെ ആൾ": 3,
+    "aadyathe aal": 1,
+    "randamathe aal": 2,
+    "randamathe aalkku": 2,
+    "moonnamathe aal": 3,
+}
+
+
 async def matches_employee_choice(session, actor, prompt, display, employee_id):
     """Check a proposed employee against the user's selection in the original list."""
-    choice = " ".join(prompt.casefold().split()).rstrip(".!?")
+    choice = normalize("NFC", " ".join(prompt.casefold().split())).rstrip(".!?")
     # Only a standalone selection or the destination can identify a candidate.
     choice = choice.rsplit(" to ", 1)[-1].removesuffix(" please").rstrip(",")
+    manglish = choice.endswith(" assign cheytho")
+    if manglish:
+        choice = choice.removesuffix(" assign cheytho")
+    else:
+        choice = choice.removesuffix(" കൊടുക്കൂ").removesuffix(" അസൈൻ ചെയ്യൂ")
     ordinal = choice.removeprefix("the ").removesuffix(" one")
     ids = display.shown_employee_ids
+    if employee_id not in ids:
+        return False
     if ordinal == "last":
         return employee_id == ids[-1]
     if ordinal in ORDINALS:
         return display.resolve(f"E{ORDINALS.index(ordinal) + 1}", "E") == employee_id
+    if choice in CHOICE_ORDINALS:
+        return display.resolve(f"E{CHOICE_ORDINALS[choice]}", "E") == employee_id
     number = re.fullmatch(r"(?:number |#)?([1-9]\d*)", ordinal)
     if number:
         return display.resolve("E" + number[1], "E") == employee_id
-    if choice in {"", "him", "her", "avalkku", "them", "that one"}:
+    if choice in {
+        "",
+        "him",
+        "her",
+        "avalkku",
+        "avanu",
+        "അവൾക്ക്",
+        "അവന്",
+        "them",
+        "that one",
+    }:
         return False
-    total, matches = await reads.search_employees(session, actor, choice)
-    return total == 1 and matches[0].id == employee_id
+
+    # Try the literal spelling as well as a name with a supported case ending.
+    # If either spelling is ambiguous or identifies a different person, ask.
+    spellings = {choice}
+    if manglish:
+        base = re.sub(r"-?(?:inu|kku|nu)$", "", choice)
+        if base:
+            spellings.add(base)
+    matched = set()
+    for spelling in spellings:
+        total, matches = await reads.search_employees(session, actor, spelling)
+        if total > 1:
+            return False
+        if total == 1:
+            matched.add(matches[0].id)
+    return matched == {employee_id}
 
 
-async def verify_draft_choice(session, actor, prompt, display, draft, used):
-    # A lookup can narrow the working list. Bind selections to the original display.
-    if len(display.shown_employee_ids) <= 1 or await matches_employee_choice(
-        session, actor, prompt, display, draft.employee_id
-    ):
-        return draft
+async def clarify_employee_choice(session, display, used):
+    view = await reference_view(session, display)
+    options = "\n".join(
+        f"{i}. {row['name']}" for i, row in enumerate(view["employees"], 1)
+    )
     return TurnResult(
-        "Which employee? Please give a name, employee code or list number.",
+        f"Which employee? Please give a name, employee code or list number.\n{options}",
         sorted(used),
         display.model_copy(update={"awaiting": "employee", "focus_employee_id": None}),
     )
+
+
+async def verify_draft_choice(session, actor, prompt, display, shortlist, draft, used):
+    prior_choices = (
+        display.recommendation_task_id == draft.task_id
+        and len(display.shown_employee_ids) > 1
+    )
+    if prior_choices:
+        # Bind the choice to the list the user saw, even if a lookup narrowed it.
+        if await matches_employee_choice(
+            session, actor, prompt, display, draft.employee_id
+        ):
+            return draft
+        return await clarify_employee_choice(session, display, used)
+    if shortlist is not None:
+        # A new shortlist cannot authorize a choice in the same turn.
+        return await clarify_employee_choice(session, shortlist, used)
+    return draft
 
 
 async def reference_view(session: AsyncSession, display: Display) -> dict:
@@ -600,6 +668,7 @@ class TextAgent:
             {"role": "user", "content": prompt},
         ]
         cache = {}
+        shortlists = {}
         history_left = len(history)
         call_ids: set[str] = set()
         used: set[str] = set()
@@ -689,7 +758,21 @@ class TextAgent:
                                 response = await state.run(args, actor, session)
                                 if isinstance(response, Draft):
                                     return await verify_draft_choice(
-                                        session, actor, prompt, display, response, used
+                                        session,
+                                        actor,
+                                        prompt,
+                                        display,
+                                        shortlists.get(response.task_id),
+                                        response,
+                                        used,
+                                    )
+                                if (
+                                    name == "evaluate_candidates"
+                                    and args.employee_ref is None
+                                    and len(state.display.shown_employee_ids) > 1
+                                ):
+                                    shortlists[state.display.focus_task_id] = (
+                                        state.display
                                     )
                                 cache[key] = response
                                 progress = True
