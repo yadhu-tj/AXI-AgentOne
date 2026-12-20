@@ -276,7 +276,9 @@ Only `prepare_assignment` can request a reviewable draft. It cannot confirm one.
 The model interprets English, Malayalam, Manglish and mixed prompts. Live
 language quality remains unverified. Without a provider, limited local English
 lookups, explicit proposal commands and the structured form remain available.
-Ordinary assignment sentences have no offline parser.
+Try “Brief me in two sentences” for overdue work and tasks due today in IST.
+The local briefing lists up to three examples per group and supports follow-ups
+such as “What about the second one?” Ordinary assignment sentences have no offline parser.
 The text service runs one turn at a time per process. Each user has separate
 rolling one-minute limits for provider-backed turns (`AXI_TURNS_PER_MINUTE`,
 default 4) and local attempts (`AXI_LOCAL_TURNS_PER_MINUTE`, default 30).
@@ -294,8 +296,12 @@ previous list. Initial daily briefings number distinct example tasks in display
 order. Compatible workload and report checks retain the task and candidate
 list. Approval still checks current eligibility. A clarification can retain multiple choices.
 Only verified results supply references. A candidate list belongs to one task.
-Use a name or ordinal when several people are listed. A contextual draft requires
-both `expected_sequence` and `client_request_id`.
+After several candidates appear, select a unique name, employee code or list
+position. AXI shows a fresh shortlist and waits for a selection before drafting.
+Examples include “Assign it to Neel,” “രണ്ടാമത്തെ ആളിന് കൊടുക്കൂ” and
+“Neelinu assign cheytho.” The shortlist check supports a bounded set of choices
+and asks for clarification if it cannot verify the target. A contextual draft
+requires both `expected_sequence` and `client_request_id`.
 
 Text clients can send `expected_sequence` on the message POST. Use the last displayed
 message's `sequence_number`, or zero for an empty chat. A stale turn returns HTTP 409

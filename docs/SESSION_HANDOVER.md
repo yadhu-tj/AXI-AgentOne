@@ -1,6 +1,12 @@
 # AXI handover · 18 December 2026
 
-**Phase 11.4 passed offline workflows. Next is Phase 11.5 evaluation.** Read [context](PROJECT_CONTEXT.md) and the [locked design](../PROJECT%20.md%20Doc/08_agentic_intelligence_and_workflow_plan_v1.1.md). The design's implementation status predates these changes.
+**Phase 11.5 passed both offline gates after the Q07 and B10 fixes.** Read [context](PROJECT_CONTEXT.md) and the [locked design](../PROJECT%20.md%20Doc/08_agentic_intelligence_and_workflow_plan_v1.1.md). The design's implementation status predates these changes.
+
+## Phase 11.5 draft follow-up
+
+Local changes on `phase-11.5-offline` in the attached worktree build on `066e7fb`. The isolated Windows PostgreSQL run passed all 186 backend tests, including 11 new scripted regression cases. Alembic reported no pending operations, Ruff lint and formatting passed, and the temporary PostgreSQL server stopped after the run. The test run used Python 3.12 and the ignored Windows PostgreSQL wrapper from the original checkout. No migration or dependency changes. Browser, live text and speech runs were skipped.
+
+The server now requires a later choice when a provider tries to draft from a newly generated multi-person shortlist. An intervening lookup cannot erase that requirement. A bounded choice check covers examples such as “രണ്ടാമത്തെ ആളിന് കൊടുക്കൂ” and “Neelinu assign cheytho.” Ambiguous pronouns, unsupported phrases and mismatched handles request clarification in the tested cases. Confirmation remains independent. The scripted tests exercise the guard with supplied calls. Broader Malayalam and Manglish interpretation still requires the budgeted live evaluation. Review the local diff before publishing it.
 
 ## Linux cloud handoff · 18 December 2026
 
@@ -10,9 +16,11 @@ Use the Phase 11.4 checkpoint on `working` (parent `92d0f50`) or a branch contai
 2. In the task run `bash backend/scripts/cloud-test.sh`. This checks Ruff, creates a temporary loopback PostgreSQL cluster with separate roles, migrates, checks schema drift, runs pytest and removes the cluster. Use a clean checkout without backend/.env. No Docker, shared database or API keys. Pass pytest options such as `-k phase114` for focused runs. Report skips separately. The scripts were syntax checked on Windows. Their Linux execution still needs verification.
 3. Optional frontend checks run from frontend with `npm test`, `npm run build` and `npm run test:browser`. Browser tests use mocked responses. Keep network access to providers disabled.
 
-### First task for Phase 11.5
+### Phase 11.5 offline results · 18 December 2026
 
-Read AGENTS.md and the [v1.1 matrix](../PROJECT%20.md%20Doc/08a_axi_text_evaluation_v1.1.md). Verify the checkpoint and establish the test baseline. Map all 40 DB and 30 controlled agent cases to executable evidence. Implement missing offline cases using fictional fixtures, including each required variant. Score each parent once. Record failures, skips and untested claims separately. The 82 regression tests are not the 70 matrix cases. Leave the 30 live cases unscored for this run. No live providers, voice, real data or automatic approvals. Preserve the explicit Confirm boundary. Update this handover and summarize the results. Leave main and PR creation to the owner.
+The [scorecard and linked tests](PHASE_11_5.md) cover all 70 offline cases on `phase-11.5-offline`. At `d4afaf1`, provider guesses could create unsolicited proposals and local briefings returned 503. AXI now checks selection against the original candidate list and serves a two-sentence local briefing with ordered references. Unrecognized selections prompt clarification. Explicit confirmation remains required.
+
+The rerun used Python 3.12 and isolated Compose PostgreSQL 18. All 93 variants passed across 40 database and 30 controlled agent cases. All 175 backend tests and Ruff checks passed. FastAPI emitted a telemetry deprecation warning. All 30 live cases remain unscored. The previous frontend run with Node 24 and system Chromium passed two unit tests, 18 mocked browser checks and the build.
 
 ## Local checkpoint and dependencies
 
@@ -24,7 +32,7 @@ Local verification used the ignored Python 3.12 environment under `.local/venv31
 
 Session workflow state now uses the existing JSONB column. The turn transaction binds displayed IDs to the user, chat, sequence and observation time. Direct task and project lists preserve rendered order. A verified proposal records its task and employee. Follow-up task lookups refresh current data. Unknown versions, expired focus, cross-session references and stale responses cannot restore focus. The text client sends the viewed sequence and preserves the draft on conflict. Approval, retry and audit paths remain independent.
 
-Verification on 17 December used no live providers. Before edits 57 backend tests passed. After edits 63 backend tests passed on disposable PostgreSQL, Alembic detected no pending changes and Ruff checks passed. Two frontend unit tests and 14 mocked Playwright cases passed. Vite built with lucide-react directive warnings. Playwright finished after stopping its lingering temporary Vite process on port 3092. Live speech, live text evaluation and the separate seeded demo walkthrough were skipped.
+Verification on 17 December used no live providers. Before edits 57 backend tests passed. After edits 63 backend tests passed on disposable PostgreSQL, Alembic detected no pending changes and All 175 backend tests and Ruff checks passed. FastAPI emitted a telemetry deprecation warning. Two frontend unit tests and 14 mocked Playwright cases passed. Vite built with lucide-react directive warnings. Playwright finished after stopping its lingering temporary Vite process on port 3092. Live speech, live text evaluation and the separate seeded demo walkthrough were skipped.
 
 ## Phase 11.3 offline work · 17 December 2026
 
@@ -53,7 +61,7 @@ All routes had zero corrections. Board used one navigation. Guided and chat open
 ## Remaining work
 
 1. Keep voice paused. Agree on a live text budget before any provider evaluation. Check unscripted language, stale references, ambiguous choices, negation and hypothetical prompts.
-2. **11.5** Follow the [evaluation matrix](../PROJECT%20.md%20Doc/08a_axi_text_evaluation_v1.1.md) with [fictional data](../backend/tests/axi_phase11.sql). Score 40 database, 30 controlled agent and 30 live cases separately. Five initial scenarios were attempted, including a budget-blocked case. The previous session reported 25 live conversations outstanding. No full pass rate exists. Track language failures, latency, tokens and interaction effort. Revisit voice only after separate review.
+2. Review regional wording and agree on a budget for the live matrix. Start with R01, Q08, Q09, A01 and A14 on fictional data. Leave main and PR creation to the owner.
 
 ## Fresh session check
 
@@ -61,4 +69,4 @@ Paste this into a new session opened at the repository root.
 
 > Read AGENTS.md and follow the linked AXI documentation. Inspect Git status, untracked files, history, code, migrations and tests without editing files, starting services or calling providers. Explain the product, trace an assignment from chat to audit, identify which decisions must survive, distinguish implemented features from plans, and list verification gaps. Point out stale documentation and propose the next test with source paths. Wait for my approval before implementation.
 
-Check that the answer identifies the 11.4 offline boundary, preserves explicit approval, recognizes the paused voice work, distinguishes scripted coverage from live evidence and warns about local-only files. A fresh session should derive these answers from the repository alone.
+Check that the answer identifies the 11.5 offline results and Q07 fix, preserves explicit approval, recognizes the paused voice work, distinguishes scripted coverage from live evidence and warns about local-only files. A fresh session should derive these answers from the repository alone.
