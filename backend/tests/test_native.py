@@ -65,3 +65,10 @@ def test_side_read_preserves_ambiguous_choices_without_selecting(tool):
     assert turn.finish("Summary", {tool}, []).display == original
     turn.draft_blocked = True
     assert turn.finish("Unavailable", {tool}, []).display == Display()
+
+
+def test_model_prose_still_replaces_verified_task_handle():
+    turn = NativeTurn(Display(), date.today())
+    turn.bind("T", uuid4(), "Publish delivery notes")
+    result = turn.finish("Task `T1` is unassigned.", {"search_tasks"}, [])
+    assert result.answer == "“Publish delivery notes” is unassigned."

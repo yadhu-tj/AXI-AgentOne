@@ -11,8 +11,10 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from app.core.errors import AppError
 from app.modules.axi import reads
 from app.modules.axi.memory import Display, TurnResult
+from app.modules.axi.replies import candidate_summary, daily_summary, hours
 from app.modules.projects.router import ProjectStatus
 from app.modules.reporting import router as reports
 from app.modules.workforce.models import Employee
@@ -32,8 +34,12 @@ class Projects(Args):
     status: ProjectStatus | None = None
 
 
-class Overview(Args):
-    project_ref: ProjectRef
+class ProjectScope(Args):
+    project_ref: ProjectRef | None = None
+    project_query: Query | None = None
+
+
+class Overview(ProjectScope):
     include_risks: bool = True
 
 
@@ -49,10 +55,9 @@ class Filters(Args):
     overdue: bool = False
 
 
-class Tasks(Args):
+class Tasks(ProjectScope):
     task_ref: TaskRef | None = None
     query: Query | None = None
-    project_ref: ProjectRef | None = None
     filters: Filters | None = None
 
 
@@ -60,21 +65,28 @@ class Employees(Args):
     query: Query
 
 
-class Scope(Args):
+class PersonScope(Args):
     employee_ref: PersonRef | None = None
-    project_ref: ProjectRef | None = None
+    employee_query: Query | None = None
+
+
+class Scope(ProjectScope, PersonScope):
+    pass
 
 
 class Workload(Scope):
     week_date: Day
+    finish: Literal["capacity_en"] | None = None
 
 
-class Evaluation(Args):
-    task_ref: TaskRef
-    employee_ref: PersonRef | None = None
+class Evaluation(PersonScope):
+    task_ref: TaskRef | None = None
+    task_query: Query | None = None
+    finish: Literal["fit_en"] | None = None
 
 
 class Report(Scope):
+    finish: Literal["briefing_en"] | None = None
     kind: Literal["organization", "daily", "leave", "time"]
     date: Day | None = None
     start: Day | None = None
@@ -105,15 +117,15 @@ TOOLS = {
     "search_employees": (Employees, "Find employees by name tokens or code."),
     "get_workload": (
         Workload,
-        "Weekly capacity for one employee or a team, optionally scoped to project members. Choose at most one scope.",
+        "Weekly busyness, free hours and overload. Team by default, or one employee or project. No task fit.",
     ),
     "evaluate_candidates": (
         Evaluation,
-        "Rank candidates or evaluate one employee. Use for advice and hypotheticals.",
+        "Rank for a task or check one person’s fit including available hours. No separate workload lookup.",
     ),
     "get_report": (
         Report,
-        "Organization without filters, daily with date and optional project, leave/time with inclusive start and end and optional employee. Only time also allows project for ranges.",
+        "Never weekly capacity. Daily deadlines (date, optional project), organization totals, leave/time (start,end, optional employee; project only for time).",
     ),
     "prepare_assignment": (
         Assignment,
@@ -128,10 +140,17 @@ def schema(model):
     if "$defs" in spec:
         definitions = spec.pop("$defs")
         spec["properties"]["filters"]["anyOf"][0] = definitions["Filters"]
-    for field in spec["properties"].values():
-        field.pop("title", None)
-        field.pop("default", None)
-    spec.pop("title", None)
+
+    def shrink(node):
+        node.pop("default", None)
+        node.pop("title", None)
+        # Optional arguments may be omitted. Keep server validation strict.
+        if "anyOf" in node and node["anyOf"][-1] == {"type": "null"}:
+            node.update(node.pop("anyOf")[0])
+        for field in node.get("properties", {}).values():
+            shrink(field)
+
+    shrink(spec)
     return spec
 
 
@@ -145,6 +164,13 @@ TOOL_SCHEMAS = [
 
 
 def validate(args):
+    for kind in ("employee", "project", "task"):
+        if getattr(args, kind + "_query", None) and getattr(args, kind + "_ref", None):
+            raise ValueError
+    if isinstance(args, Overview) and not (args.project_ref or args.project_query):
+        raise ValueError
+    if isinstance(args, Evaluation) and not (args.task_ref or args.task_query):
+        raise ValueError
     if isinstance(args, Tasks):
         if args.task_ref and args.model_fields_set != {"task_ref"}:
             raise ValueError
@@ -153,10 +179,20 @@ def validate(args):
             (f.employee_ref and f.unassigned) or (f.start and f.end and f.start > f.end)
         ):
             raise ValueError
-    if isinstance(args, Workload) and args.employee_ref and args.project_ref:
+    if (
+        isinstance(args, Workload)
+        and (args.employee_ref or args.employee_query)
+        and (args.project_ref or args.project_query)
+    ):
         raise ValueError
     if isinstance(args, Report):
-        fields = args.model_fields_set - {"kind"}
+        if args.finish and args.kind != "daily":
+            raise ValueError
+        fields = args.model_fields_set - {"kind", "finish"}
+        for kind in ("employee", "project"):
+            if kind + "_query" in fields:
+                fields.remove(kind + "_query")
+                fields.add(kind + "_ref")
         if args.kind == "organization":
             if fields:
                 raise ValueError
@@ -202,6 +238,11 @@ def signals(report):
     return data
 
 
+INTERNAL_REF = re.compile(
+    r"(?<![\w`])(?:(?i:task|employee|project) )?`?(?P<ref>[TEP][1-9][0-9]*)`?(?!\w|-[0-9])"
+)
+
+
 class NativeTurn:
     def __init__(self, display: Display, today: Day):
         self.today = today
@@ -213,17 +254,23 @@ class NativeTurn:
         }
         self.bound = dict.fromkeys(display.shown_employee_ids, display.focus_task_id)
         self.order = []
+        self.labels: dict[str, str] = {}
+        self.name_lookup = False
+        self.ready = None
         self.changed = False
         self.keep_context = True
         self.draft_blocked = False
         self.employee_search = None
         self.task_search = None
 
-    def bind(self, kind, value):
+    def bind(self, kind, value, label=None):
         ids = self.ids[kind]
         if value not in ids:
             ids.append(value)
-        return f"{kind}{ids.index(value) + 1}"
+        ref = f"{kind}{ids.index(value) + 1}"
+        if label is not None:
+            self.labels[ref] = label
+        return ref
 
     def resolve(self, ref):
         if ref is None:
@@ -238,12 +285,33 @@ class NativeTurn:
         if used and quantities(text) - quantities(
             json.dumps(evidence, ensure_ascii=False)
         ):
+            # A fabricated figure must never escape. Recover a single verified
+            # evaluation only when it is the final and sole substantive read.
+            if (
+                self.ready
+                and "evaluate_candidates" in used
+                and used <= {"search_employees", "search_tasks", "evaluate_candidates"}
+                and len(evidence) == len(used)
+                and not self.draft_blocked
+            ):
+                return self.result(self.ready, used)
             text = "I couldn't verify the figures in that answer. Please narrow the question."
+        else:
+            refs = {match["ref"] for match in INTERNAL_REF.finditer(text)}
+            if refs <= self.labels.keys():
+                text = INTERNAL_REF.sub(
+                    lambda match: f"“{self.labels[match['ref']]}”", text
+                )
+            else:
+                text = "I couldn't verify which record that refers to. Could you give its name or code?"
 
         if len(self.order) > 1:
             text += "\n" + "\n".join(
                 f"{i}. {name}" for i, name in enumerate(self.order, 1)
             )
+        return self.result(text, used)
+
+    def result(self, text, used):
         compatible = (
             used
             and used <= {"get_workload", "get_report"}
@@ -264,12 +332,33 @@ class NativeTurn:
 
     async def run(self, args, actor, session):
         validate(args)
+        self.ready = None
+        for kind, prefix, search in (
+            ("task", "T", reads.search_tasks),
+            ("employee", "E", reads.search_employees),
+            ("project", "P", reads.search_projects),
+        ):
+            query = getattr(args, kind + "_query", None)
+            if query:
+                self.name_lookup = True
+                count, rows = await search(session, actor, query)
+                if count != 1:
+                    raise AppError(
+                        422,
+                        "REFERENCE_NOT_UNIQUE",
+                        f"Found {count} matches. Ask for the {kind} code.",
+                    )
+                row = rows[0]
+                label = {"T": "title", "E": "full_name", "P": "name"}[prefix]
+                ref = self.bind(prefix, row.id, getattr(row, label))
+                args = args.model_copy(update={kind + "_ref": ref})
         task = self.resolve(getattr(args, "task_ref", None))
         person = self.resolve(getattr(args, "employee_ref", None))
         project = self.resolve(getattr(args, "project_ref", None))
         if isinstance(args, Assignment):
             if (
                 self.draft_blocked
+                or self.name_lookup
                 or task not in self.display.shown_task_ids
                 or (
                     self.employee_search is not None
@@ -319,6 +408,7 @@ class NativeTurn:
         if isinstance(args, Tasks):
             if task:
                 row = await reads.get_task_details(session, actor, task)
+                self.bind("T", task, row.title)
                 result = compact(row)
                 result["required_skills"] = list(row.required_skills.values())
                 rows = [row]
@@ -380,7 +470,7 @@ class NativeTurn:
                 result["candidates"].append(
                     dict(
                         compact(row),
-                        ref=self.bind("E", row.employee_id),
+                        ref=self.bind("E", row.employee_id, row.full_name),
                         missing_skills=[skills[k] for k in row.missing_skill_ids],
                     )
                 )
@@ -389,6 +479,7 @@ class NativeTurn:
             )
             self.changed = True
             self.order = [r.full_name for r in rows]
+            self.ready = candidate_summary(data)
             return result
         if isinstance(args, (Workload, Report)):
             if project and project != self.display.project_id:
@@ -397,15 +488,28 @@ class NativeTurn:
             if person and person not in self.display.shown_employee_ids:
                 self.keep_context = False
         if isinstance(args, Workload):
+
+            def describe(name, capacity):
+                left = capacity.remaining_hours
+                status = "left" if left >= 0 else "over capacity"
+                return f"{name} — {hours(abs(left))} {status} for the week of {capacity.week_start}."
+
             if person:
-                return compact(
-                    await reports.workload_report(
-                        person, args.week_date, actor, session
-                    )
+                report = await reports.workload_report(
+                    person, args.week_date, actor, session
                 )
+                if args.employee_ref in self.labels:
+                    self.ready = describe(
+                        self.labels[args.employee_ref], report.capacity
+                    )
+                return compact(report)
             rows = await reads.get_team_workload(
                 session, actor, args.week_date, project_id=project
             )
+            if 0 < len(rows) <= 10:
+                self.ready = "\n".join(
+                    describe(row.employee.full_name, row.capacity) for row in rows
+                )
             return {"total": len(rows), "members": compact(rows[:10])}
         if args.kind == "organization":
             return compact(await reports.organization_report(actor, session))
@@ -414,20 +518,50 @@ class NativeTurn:
                 session, actor, args.date, project_id=project
             )
             result = signals(daily)
+            summary = daily_summary(daily, self.today)
             # An initial briefing supplies a single, deduplicated ordinal list.
             # A side report must not replace a task already under discussion.
             if not self.display.shown_task_ids:
                 tasks = {}
-                for key in ("overdue", "due_today", "unassigned"):
+                for key, label in (
+                    ("overdue", "overdue"),
+                    (
+                        "due_today",
+                        "due today" if daily.as_of == self.today else "due that day",
+                    ),
+                    ("unassigned", "unassigned"),
+                ):
                     for row, item in zip(
                         getattr(daily, key).examples, result[key]["examples"]
                     ):
-                        tasks[row.id] = row.title
-                        item["ref"] = self.bind("T", row.id)
+                        tasks.setdefault(row.id, f"{row.title} — {label}")
+                        item["ref"] = self.bind("T", row.id, row.title)
                 if tasks:
                     self.display = Display.tasks(list(tasks), project)
                     self.order = list(tasks.values())
                     self.changed = True
+                    summary += "\n" + "\n".join(
+                        f"{i}. {name}" for i, name in enumerate(self.order, 1)
+                    )
+            else:
+                # The briefing is a side read. Name examples without changing
+                # the list the user was already working from.
+                examples = [
+                    f"{group.examples[0].title} is {label}."
+                    for group, label in (
+                        (daily.overdue, "overdue"),
+                        (
+                            daily.due_today,
+                            "due today"
+                            if daily.as_of == self.today
+                            else "due that day",
+                        ),
+                    )
+                    if group.examples
+                ]
+                if examples:
+                    summary += " " + " ".join(examples)
+            self.ready = summary
             return result
         period = reports.ReportPeriod(args.start, args.end)
         if args.kind == "leave":
@@ -441,7 +575,11 @@ class NativeTurn:
         )
 
     def matches(self, kind, total, rows):
+        name_field = {"P": "name", "T": "title", "E": "full_name"}[kind]
         return {
             "total": total,
-            "matches": [dict(compact(r), ref=self.bind(kind, r.id)) for r in rows],
+            "matches": [
+                dict(compact(r), ref=self.bind(kind, r.id, getattr(r, name_field)))
+                for r in rows
+            ],
         }
