@@ -11,7 +11,7 @@ from app.core.config import Settings
 from app.core.database import Database
 from app.core.errors import AppError, register_error_handlers
 from app.modules import models  # noqa: F401
-from app.modules.axi.provider import GroqProvider, TextProvider
+from app.modules.axi.provider import TextProvider, build_provider
 from app.modules.axi.router import router as axi_router
 from app.modules.axi.service import TextAgent
 from app.modules.axi.speech import SarvamProvider, SpeechProvider, SpeechService
@@ -37,11 +37,13 @@ def create_app(
     config = settings if settings is not None else Settings()
     database = Database(config)
     client = None
-    if text_provider is None and config.axi_enabled and config.groq_api_key:
+    if (
+        text_provider is None
+        and config.axi_enabled
+        and (config.llm_provider != "groq" or config.groq_api_key)
+    ):
         client = httpx.AsyncClient()
-        text_provider = GroqProvider(
-            client, config.groq_api_key.get_secret_value(), config.groq_model
-        )
+        text_provider = build_provider(client, config)
     if (
         speech_provider is None
         and config.axi_enabled

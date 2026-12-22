@@ -292,6 +292,7 @@ async def test_phase114_connected_workflows(monkeypatch, interrupted):
         axi_enabled=True,
         axi_voice_enabled=False,
         axi_voice_confirmation_enabled=False,
+        llm_provider="groq",
         groq_api_key=None,
         sarvam_api_key=None,
         axi_turns_per_minute=4,
@@ -372,7 +373,7 @@ async def test_phase114_connected_workflows(monkeypatch, interrupted):
 
             if interrupted:
                 brief = await ask(
-                    "What needs attention?",
+                    "Give me the organization-wide daily briefing.",
                     ("get_report", dict(kind="daily", date=date)),
                     "One late task and one due that day.",
                 )
@@ -381,7 +382,7 @@ async def test_phase114_connected_workflows(monkeypatch, interrupted):
                 ].index(task.title)
                 assert provider.results[-1]["due_today"]["examples"][0]["ref"] == "T2"
                 await ask(
-                    "Who owns the second one?",
+                    "Tell me the current owner of the second one.",
                     ("search_tasks", dict(task_ref="T2")),
                     "Unassigned.",
                 )
@@ -395,7 +396,7 @@ async def test_phase114_connected_workflows(monkeypatch, interrupted):
                     "Use the workforce screen to add employees.",
                 )
                 await ask(
-                    "What's pending today?",
+                    "Find the tasks scheduled for this date.",
                     (
                         "search_tasks",
                         dict(filters=dict(start=date, end=date, unassigned=True)),

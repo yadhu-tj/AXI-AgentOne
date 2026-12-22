@@ -49,6 +49,7 @@ class Scenario:
         self.steps = []
         self.results = []
         self.calls = []
+        self.operations = []
         self.time = DAY
         self.turns = 0
         self.local = 0
@@ -82,6 +83,7 @@ class Scenario:
         if isinstance(step, str):
             return ProviderTurn(content=step)
         name, args = step
+        self.operations.append(name)
         return ProviderTurn.model_validate(
             {
                 "tool_calls": [
@@ -232,6 +234,7 @@ async def scene(monkeypatch, request):
             axi_enabled=True,
             axi_voice_enabled=False,
             axi_voice_confirmation_enabled=False,
+            llm_provider="groq",
             groq_api_key=None,
             sarvam_api_key=None,
         )
@@ -727,7 +730,7 @@ async def test_context(scene, case, monkeypatch):
             assert len((await s.client.get(s.path + "/messages")).json()) == 4
         else:
             await s.ask(
-                "Who should take it?",
+                "Rank eligible candidates for the focused task.",
                 ("evaluate_candidates", dict(task_ref="T1")),
                 ASHA,
             )
@@ -818,7 +821,9 @@ async def test_people(scene, case):
             )
     ranking = ("evaluate_candidates", dict(task_ref="T1"))
     summary = "Equal ranked members." if case == "R10" else "Here are the candidates."
-    reply = await s.ask("Who should take it?", ranking, summary)
+    reply = await s.ask(
+        "Rank eligible candidates for the focused task.", ranking, summary
+    )
     data = s.results[-1]
     if case == "R09":
         assert (
@@ -906,14 +911,14 @@ async def test_recovery(scene, case, monkeypatch):
             await s.focus()
             monkeypatch.setattr(reads, "ranked_candidates", unavailable)
             reply = await s.ask(
-                "Who should take it?",
+                "Rank eligible candidates for the focused task.",
                 ("evaluate_candidates", dict(task_ref="T1")),
                 status=503,
             )
         else:
             monkeypatch.setattr(reads, "search_tasks", unavailable)
             reply = await s.ask(
-                "What's due today?",
+                "Find work scheduled for this date.",
                 (
                     "search_tasks",
                     dict(filters=dict(start="2026-12-09", end="2026-12-09")),
@@ -951,7 +956,15 @@ async def test_recovery(scene, case, monkeypatch):
             429, "AXI_PROVIDER_RATE_LIMIT", "Provider unavailable.", retryable=True
         )
         if case == "M07":
-            assert A in (await s.ask("What's overdue?", failure))["content"]
+            assert A in (await s.ask("What's overdue?"))["content"]
+            assert not s.calls
+            assert (
+                A
+                in (await s.ask("List overdue tasks in Billing Platform", failure))[
+                    "content"
+                ]
+            )
+            assert s.calls == ["user"]
         else:
             assert (
                 "try again"
@@ -964,7 +977,7 @@ async def test_recovery(scene, case, monkeypatch):
             "update tasks set status='CANCELLED' where status not in ('DONE','CANCELLED')"
         )
         await s.ask(
-            "What needs attention today?",
+            "Give me the organization-wide daily briefing.",
             ("get_report", dict(kind="daily", date="2026-12-09")),
             "No open work.",
         )
@@ -991,7 +1004,7 @@ async def test_unselected_candidate(scene, case):
     await s.focus()
     await skill(s, "Neel Varma")
     await s.ask(
-        "Who should take it?",
+        "Rank eligible candidates for the focused task.",
         ("evaluate_candidates", {"task_ref": "T1"}),
         "Two options.",
     )
@@ -1025,7 +1038,7 @@ async def test_bound_employee_choice(scene, case):
     await s.focus()
     await skill(s, "Neel Varma")
     await s.ask(
-        "Who should take it?",
+        "Rank eligible candidates for the focused task.",
         ("evaluate_candidates", dict(task_ref="T1")),
         "Two options.",
     )
@@ -1085,7 +1098,9 @@ async def test_new_shortlist_cannot_draft_in_the_same_turn(scene, narrow):
     if narrow:
         steps.append(("search_employees", dict(query=ASHA)))
     steps.append(("prepare_assignment", dict(task_ref="T1", employee_ref="E1")))
-    answer = await s.ask("Who can take it?", *steps, expected_sequence=2)
+    answer = await s.ask(
+        "Compare the candidates for the focused task.", *steps, expected_sequence=2
+    )
     assert answer["pending_action_id"] is None
     assert "1. Asha Menon" in answer["content"] and "2. Neel Varma" in answer["content"]
     display = await s.workflow()
@@ -1119,7 +1134,7 @@ async def test_multilingual_candidate_choices(scene, prompt, handle, accepted):
     await s.focus()
     await skill(s, "Neel Varma")
     await s.ask(
-        "Who should take it?",
+        "Rank eligible candidates for the focused task.",
         ("evaluate_candidates", dict(task_ref="T1")),
         "Two options.",
     )
@@ -1135,3 +1150,418 @@ async def test_multilingual_candidate_choices(scene, prompt, handle, accepted):
         assert answer["pending_action_id"] is None
         assert (await s.workflow())["focus_employee_id"] is None
         await s.effects()
+
+
+async def test_english_pilot_briefing_to_board(scene):
+    s = scene
+    # A casual briefing uses the daily report even if a provider is configured.
+    s.app.state.axi.provider = s
+    s.steps = ["Which employee should I look up?"]
+    response = await s.client.post(
+        s.path + "/messages",
+        json={"content": "Morning, what needs my attention today?"},
+    )
+    assert response.status_code == 201, response.text
+    assert A in response.json()["content"] and B in response.json()["content"]
+    assert (await s.workflow())["shown_task_ids"] == [str(s.tasks[A]), str(s.tasks[B])]
+    assert not s.calls and len(s.steps) == 1
+    await s.effects()
+
+    owner = await s.client.post(
+        s.path + "/messages",
+        json={"content": "Who owns the second one?", "expected_sequence": 2},
+    )
+    assert owner.status_code == 201, owner.text
+    assert owner.json()["content"] == f"{B} is unassigned."
+    assert not s.calls and len(s.steps) == 1
+    await s.effects()
+
+    before = len(s.calls)
+    s.steps = ["Which employee do you want to consider?"]
+    response = await s.client.post(
+        s.path + "/messages",
+        json={"content": "Who should take that task?", "expected_sequence": 4},
+    )
+    assert response.status_code == 201, response.text
+    advice = response.json()
+    assert len(s.calls) == before and len(s.steps) == 1
+    assert f"I’d recommend {ASHA}" in advice["content"]
+    assert "skill requirements" in advice["content"]
+    assert "26 hours left" in advice["content"]
+    assert "E1" not in advice["content"]
+    assert advice["pending_action_id"] is None
+    await s.effects()
+
+    draft = await s.ask(
+        "Assign it to Asha Menon.",
+        ("prepare_assignment", dict(task_ref="T1", employee_ref="E1")),
+        expected_sequence=6,
+    )
+    proposal = draft["pending_action"]
+    assert proposal["proposal"]["task_id"] == str(s.tasks[B])
+    assert proposal["proposal"]["employee_id"] == str(s.people[ASHA])
+    await s.effects(expected="PENDING")
+    confirmed = await s.client.post(f"/api/pending-actions/{proposal['id']}/confirm")
+    assert confirmed.status_code == 200 and confirmed.json()["status"] == "EXECUTED"
+    await s.effects(task=B, person=ASHA, expected="EXECUTED")
+    board = await s.client.get(f"/api/projects/{s.billing}/tasks")
+    board.raise_for_status()
+    task = next(row for row in board.json() if row["id"] == str(s.tasks[B]))
+    assert task["assigned_employee_id"] == str(s.people[ASHA])
+
+
+async def test_english_draft_negation_never_calls_provider(scene):
+    s = scene
+    await s.focus()
+    await s.ask(
+        "Rank eligible candidates for the focused task.",
+        ("evaluate_candidates", dict(task_ref="T1")),
+        "Asha is a good choice.",
+    )
+    before = len(s.calls)
+    s.steps = [("prepare_assignment", dict(task_ref="T1", employee_ref="E1"))]
+    response = await s.client.post(
+        s.path + "/messages",
+        json={
+            "content": "Please don’t assign it to Asha.",
+            "expected_sequence": 4,
+            "client_request_id": str(uuid4()),
+        },
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["content"] == "Got it. I’ll leave the assignment as it is."
+    assert len(s.calls) == before and len(s.steps) == 1
+    await s.effects()
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [(ASHA, "26 hours left"), ("Neel Varma", "missing required skills")],
+)
+async def test_english_suitability_uses_verified_facts(scene, name, expected):
+    s = scene
+    await s.focus()
+    reply = await s.ask(
+        f"Would {name} be a good fit for this task?",
+        ("search_employees", dict(query=name)),
+        ("evaluate_candidates", dict(task_ref="T1", employee_ref="E1")),
+        "Yes, the candidate would have 999 hours left.",
+    )
+    assert name in reply["content"] and B in reply["content"]
+    assert expected in reply["content"] and "999" not in reply["content"]
+    assert reply["pending_action_id"] is None
+    await s.effects()
+
+
+async def test_english_daily_report_uses_verified_counts(scene):
+    s = scene
+    reply = await s.ask(
+        "Give me the organization-wide daily briefing for today.",
+        ("get_report", dict(kind="daily", date="2026-12-09", finish="briefing_en")),
+    )
+    assert "1 task is overdue and 1 due today" in reply["content"]
+    assert A in reply["content"] and B in reply["content"]
+    assert "999" not in reply["content"]
+    await s.effects()
+
+
+async def test_english_daily_report_with_one_task(scene):
+    s = scene
+    await s.sql(
+        "update tasks set status='CANCELLED' where id != :task and status not in ('DONE','CANCELLED')",
+        task=s.tasks[B],
+    )
+    reply = await s.ask(
+        "Give me the organization-wide daily briefing for today.",
+        ("get_report", dict(kind="daily", date="2026-12-09", finish="briefing_en")),
+    )
+    assert (
+        reply["content"]
+        == f"No tasks are overdue. 1 task is due today.\n1. {B} — due today"
+    )
+    assert (await s.workflow())["shown_task_ids"] == [str(s.tasks[B])]
+    await s.effects()
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Who should take it?",
+        "Who can handle this task?",
+        "Who would you recommend for the task?",
+        "Recommend someone for that task.",
+    ],
+)
+async def test_direct_recommendations_skip_provider(scene, prompt):
+    s = scene
+    await s.focus()
+    s.app.state.axi.provider = s
+    s.steps = ["Which employee do you want to consider?"]
+    reply = await s.client.post(s.path + "/messages", json={"content": prompt})
+    assert reply.status_code == 201, reply.text
+    assert (
+        ASHA in reply.json()["content"] and "26 hours left" in reply.json()["content"]
+    )
+    assert not s.calls and len(s.steps) == 1
+    assert (await s.workflow())["focus_employee_id"] == str(s.people[ASHA])
+    await s.effects()
+
+
+@pytest.mark.parametrize("mode", ["unfocused", "ambiguous", "expired", "ordinal"])
+async def test_direct_recommendation_resolves_only_verified_task_context(scene, mode):
+    s = scene
+    if mode == "expired":
+        await s.focus()
+        s.time += timedelta(minutes=16)
+    elif mode != "unfocused":
+        await s.ask("Morning, what needs my attention today?")
+
+    prompt = (
+        "Who should take the second one?"
+        if mode == "ordinal"
+        else "Who should take that task?"
+    )
+    s.app.state.axi.provider = s
+    s.steps = ["Let me guess."]
+    response = await s.client.post(s.path + "/messages", json={"content": prompt})
+    assert response.status_code == 201, response.text
+    assert not s.calls and len(s.steps) == 1
+    answer = response.json()["content"]
+    if mode == "ordinal":
+        assert ASHA in answer and B in answer and A not in answer
+        assert (await s.workflow())["focus_task_id"] == str(s.tasks[B])
+    else:
+        assert "Which task" in answer
+        assert (await s.workflow())["focus_task_id"] is None
+    await s.effects()
+
+
+async def test_direct_recommendation_rechecks_task_after_status_change(scene):
+    s = scene
+    await s.focus()
+    await s.sql("update tasks set status='CANCELLED' where id=:id", id=s.tasks[B])
+    reply = await s.ask("Who should take that task?")
+    assert "Choose an unassigned to-do task" in reply["content"]
+    assert not await s.workflow()
+    await s.effects()
+
+
+async def test_direct_recommendation_keeps_tied_candidates_unselected(scene):
+    s = scene
+    await s.focus()
+    await skill(s, "Neel Varma")
+    await s.sql("update tasks set estimated_hours=4 where title='Neel finished'")
+    reply = await s.ask("Who should take that task?")
+    assert "top two candidates are tied" in reply["content"]
+    assert ASHA in reply["content"] and "Neel Varma" in reply["content"]
+    display = await s.workflow()
+    assert len(display["shown_employee_ids"]) == 2
+    assert display["focus_employee_id"] is None
+    await s.effects()
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected_operation", "args", "fact"),
+    [
+        (
+            "Could Asha Menon cover the subscription documentation?",
+            "evaluate_candidates",
+            dict(task_query=B, employee_query=ASHA, finish="fit_en"),
+            "26 hours left",
+        ),
+        (
+            "Is the team busy this week?",
+            "get_workload",
+            dict(week_date="2026-12-09", finish="capacity_en"),
+            "Asha Menon",
+        ),
+        (
+            "How much room does Neel have this week?",
+            "get_workload",
+            dict(employee_query="Neel", week_date="2026-12-09", finish="capacity_en"),
+            "Neel Varma",
+        ),
+        (
+            "Show spare hours across Customer Portal.",
+            "get_workload",
+            dict(
+                project_query="Customer Portal",
+                week_date="2026-12-09",
+                finish="capacity_en",
+            ),
+            "Ananya Rao",
+        ),
+    ],
+)
+async def test_single_read(scene, prompt, expected_operation, args, fact, request):
+    s = scene
+    response = await s.ask(prompt, (expected_operation, args))
+    request.node.user_properties.extend(
+        [
+            ("expected_operation", expected_operation),
+            ("selected_operation", s.operations[0]),
+            ("provider_calls", len(s.calls)),
+        ]
+    )
+    assert s.operations == [expected_operation] and len(s.calls) == 1
+    assert fact in response["content"]
+    await s.effects()
+
+
+@pytest.mark.parametrize(
+    "mode", ["malayalam", "manglish", "comparison", "wrong_report"]
+)
+async def test_continue_read(scene, mode):
+    s = scene
+    prompt, answer = {
+        "malayalam": ("ടീമിന് എത്ര സമയം ബാക്കിയുണ്ട്?", "ആശയ്ക്ക് സമയം ബാക്കിയുണ്ട്."),
+        "manglish": ("Ashakku ee task pattumo?", "Ashakku pattum."),
+        "comparison": ("Compare availability and leave.", "I need to check leave too."),
+        "wrong_report": (
+            "How busy is everyone?",
+            "That shows deadlines, not capacity.",
+        ),
+    }[mode]
+    step = ("get_workload", dict(week_date="2026-12-09"))
+    if mode == "malayalam":
+        step[1]["finish"] = "capacity_en"
+    if mode == "manglish":
+        step = ("evaluate_candidates", dict(task_query=B, employee_query=ASHA))
+    if mode == "wrong_report":
+        step = ("get_report", dict(kind="daily", date="2026-12-09"))
+    response = await s.ask(prompt, step, answer)
+    assert response["content"].startswith(answer) and len(s.calls) == 2
+    await s.effects()
+
+
+async def test_ambiguous_task_read(scene):
+    s = scene
+    await s.sql("update tasks set title=:title where id=:id", title=B, id=s.tasks[A])
+    await s.ask(
+        "Can Asha handle the documentation?",
+        (
+            "evaluate_candidates",
+            dict(task_query=B, employee_query=ASHA, finish="fit_en"),
+        ),
+        "Which task code?",
+    )
+    assert s.results[0]["error"] == "REFERENCE_NOT_UNIQUE"
+    await s.effects()
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "List tasks pending today",
+        "Anything due today?",
+        "How many unassigned tasks are due today?",
+    ],
+)
+async def test_scoped_focus(scene, prompt):
+    s = scene
+    first = await s.ask(prompt)
+    assert (
+        B in first["content"]
+        and A not in first["content"]
+        and D not in first["content"]
+    )
+    assert (await s.workflow())["focus_task_id"] == str(s.tasks[B])
+    assert ASHA in (await s.ask("Who could handle this work?"))["content"]
+    assert not s.calls
+    await s.effects()
+
+
+async def test_date_search_ignores_closed_and_clears_multiple(scene):
+    s = scene
+    await s.ask(
+        "Find work for this date",
+        ("search_tasks", dict(filters=dict(start="2026-12-09", end="2026-12-09"))),
+        "Here it is.",
+    )
+    assert s.results[-1]["total"] == 1
+    assert (await s.workflow())["focus_task_id"] == str(s.tasks[B])
+    await s.sql(
+        "update tasks set due_date=DATE '2026-12-09' where id=:id", id=s.tasks[D]
+    )
+    await s.ask("Show tasks pending today")
+    assert not (await s.workflow()).get("focus_task_id")
+    assert "Which task" in (await s.ask("Who can take this item?"))["content"]
+    await s.effects()
+
+
+async def test_unique_count_to_verified_proposal(scene):
+    s = scene
+    await s.ask("How many open tasks are due today?")
+    assert (await s.workflow())["focus_task_id"] == str(s.tasks[B])
+    draft = await s.ask(
+        "Please assign it to the strongest eligible member.",
+        ("evaluate_candidates", dict(task_ref="T1")),
+        ("prepare_assignment", dict(task_ref="T1", employee_ref="E1")),
+        expected_sequence=2,
+    )
+    assert draft["pending_action"]["proposal"]["employee_id"] == str(s.people[ASHA])
+    await s.effects(expected="PENDING")
+
+
+async def test_ordered_scope_and_switch(scene):
+    s = scene
+    listing = await s.ask("Show all open tasks by due date")
+    assert "3. " in listing["content"] and C in listing["content"]
+    assert "Mira Das" in (await s.ask("Who owns the third item?"))["content"]
+    await s.ask("Find the overdue item")
+    result = await s.ask("Who can handle it?")
+    assert all(
+        x in result["content"] for x in ("Ananya Rao", "Neel Varma", "4 hours short")
+    )
+    assert len((await s.workflow())["shown_employee_ids"]) == 1
+    await s.effects()
+
+
+@pytest.mark.parametrize("mode", ["overview_en", "deadline_en"])
+async def test_verified_risk_summary(scene, mode):
+    s = scene
+    result = await s.ask(
+        "Check delivery exposure for Billing Platform",
+        ("get_project_overview", dict(project_query="Billing Platform", finish=mode)),
+    )
+    assert E in result["content"] and (A in result["content"]) == (
+        mode == "overview_en"
+    )
+    if mode == "overview_en":
+        assert "3 unassigned" in result["content"]
+    clarify = await s.ask("How much time do we have left?")
+    assert "deadline" in clarify["content"] and "available hours" in clarify["content"]
+    assert len(s.calls) == 1
+    await s.effects()
+
+
+async def test_unverified_workload_uses_typed_summary(scene):
+    result = await scene.ask(
+        "What is the weekly availability for Asha?",
+        ("get_workload", dict(employee_query="Asha", week_date="2026-12-09")),
+        "There are 999 hours left.",
+    )
+    assert "30 hours left" in result["content"] and "999" not in result["content"]
+    await scene.effects()
+
+
+async def test_date_search_falls_back_to_verified_record(scene):
+    s = scene
+    reply = await s.ask(
+        "Find upcoming work in Customer Portal.",
+        (
+            "search_tasks",
+            dict(
+                project_query="Customer Portal",
+                filters=dict(start="2026-12-10", end="2026-12-13"),
+            ),
+        ),
+        "It needs 999 hours.",
+    )
+    assert (
+        D in reply["content"]
+        and "Friday" in reply["content"]
+        and "999" not in reply["content"]
+    )
+    assert (await s.workflow())["focus_task_id"] == str(s.tasks[D])
+    await s.effects()

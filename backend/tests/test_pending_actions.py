@@ -98,6 +98,7 @@ async def pending_api(fake_speech):
         axi_enabled=True,
         axi_voice_enabled=False,
         axi_voice_confirmation_enabled=False,
+        llm_provider="groq",
         groq_api_key=None,
         sarvam_api_key=None,
     )
@@ -363,7 +364,9 @@ async def test_axi_shared_candidate_reads(pending_api):
     assert "INVALID_TOOL_ARGUMENTS" in agent.provider.trace[-1]["content"]
     assert "Asha Menon" in ambiguous.text and "Asha Rao" in ambiguous.text
     ranked_reply = await client.post(
-        f"{chat}/messages", headers=admin, json={"content": "Who can take it?"}
+        f"{chat}/messages",
+        headers=admin,
+        json={"content": "Rank eligible candidates for the focused task."},
     )
     assert ranked_reply.status_code == 201
     candidates = json.loads(agent.provider.trace[-1]["content"])["candidates"]
@@ -1518,3 +1521,123 @@ async def test_phase115_A06(pending_api, monkeypatch):
             "PENDING_ACTION_EXECUTED",
             "TASK_ASSIGNMENT_CHANGED",
         ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+@pytest.mark.parametrize(
+    ("title", "renamed", "decoy", "previous", "current"),
+    [
+        (
+            "Rotate edge certificates",
+            "Rotate gateway certificates",
+            "Update DNS checks",
+            "Rina Vale",
+            "Ibrahim Flint",
+        ),
+        (
+            "Reconcile depot counts",
+            "Reconcile regional counts",
+            "Inspect barcode reader",
+            "Meera Dasan",
+            "Lena Ortiz",
+        ),
+        (
+            "Verify firmware signing log",
+            "Verify release attestation log",
+            "Inspect sensor output",
+            "Sora Hale",
+            "Nadia Chen",
+        ),
+    ],
+)
+async def test_current_ownership_reads_live_records_on_independent_data(
+    pending_api, title, renamed, decoy, previous, current
+):
+    client, db, _, (admin, *unused), (task_id, employee_id, project_id), suffix = (
+        pending_api
+    )
+    chat = await new_session(client, admin)
+    sid = UUID(chat.rsplit("/", 1)[-1])
+    agent = client._transport.app.state.axi
+    decoy_id = uuid4()
+    async with db.sessions.begin() as session:
+        task = await session.get(Task, task_id)
+        project = await session.get(Project, project_id)
+        lead_id = project.lead_employee_id
+        (await session.get(Employee, lead_id)).full_name = current
+        (await session.get(Employee, employee_id)).full_name = previous
+        task.title = title
+        task.assigned_employee_id = employee_id
+        session.add(
+            Task(
+                id=decoy_id,
+                task_code=f"ALT-{suffix}",
+                title=decoy,
+                project_id=project_id,
+                status="TO_DO",
+                priority="LOW",
+                estimated_hours=2,
+                due_date=task.due_date - timedelta(days=1),
+                created_by=task.created_by,
+                assigned_employee_id=employee_id,
+            )
+        )
+
+    async def ask(prompt):
+        response = await client.post(
+            f"{chat}/messages", headers=admin, json={"content": prompt}
+        )
+        assert response.status_code == 201, response.text
+        message = response.json()
+        assert message["pending_action_id"] is None
+        return message["content"]
+
+    listing = await ask("List open tasks by due date")
+    assert listing.index(decoy) < listing.index(title)
+    agent.provider = Script("I would need to look up that employee.")
+    assert await ask("Who owns the second one?") == f"{previous} owns “{title}”."
+
+    # Change both the displayed data and live sort order after the first answer.
+    async with db.sessions.begin() as session:
+        task = await session.get(Task, task_id)
+        task.title = renamed
+        task.due_date -= timedelta(days=3)
+        task.assigned_employee_id = lead_id
+    assert (
+        await ask("Who's the owner of the second one?")
+        == f"{current} owns “{renamed}”."
+    )
+
+    for reference in (f"{renamed} currently", "that one at present", "it right now"):
+        assert await ask(f"Who owns {reference}?") == f"{current} owns “{renamed}”."
+    async with db.sessions.begin() as session:
+        (await session.get(Task, decoy_id)).title = f"{renamed} now"
+    assert await ask(f"Who owns {renamed} now?") == f"{previous} owns “{renamed} now”."
+
+    # Duplicate titles need a code. The ordinal still identifies the intended row.
+    async with db.sessions.begin() as session:
+        (await session.get(Task, decoy_id)).title = renamed
+        (await session.get(Task, task_id)).assigned_employee_id = None
+    assert "Which task code" in await ask(f"Who owns {renamed}?")
+    assert await ask(f"Who is assigned to TSK-{suffix}?") == f"{renamed} is unassigned."
+    assert not agent.provider.trace and not agent.provider_calls
+    async with db.sessions() as session:
+        assert (await session.get(Task, decoy_id)).assigned_employee_id == employee_id
+        assert (await session.get(Task, task_id)).assigned_employee_id is None
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(PendingAction)
+                .where(PendingAction.session_id == sid)
+            )
+            == 0
+        )
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(TaskAssignmentHistory)
+                .where(TaskAssignmentHistory.task_id == task_id)
+            )
+            == 0
+        )

@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import monotonic
 from typing import Protocol
 
@@ -40,12 +40,19 @@ class TextProvider(Protocol):
 
 
 @dataclass
-class GroqProvider:
+class OpenAICompatibleAdapter:
     client: httpx.AsyncClient
-    api_key: str
+    api_key: str = field(repr=False)
     model: str
+    endpoint: str
+    sampling: dict = field(default_factory=dict)
+    max_tokens: int = 800
+    timeout: float = 20
     failures: int = 0
     cooldown_until: float = 0
+
+    def options(self):
+        return {"max_tokens": self.max_tokens}
 
     def record_failure(self) -> None:
         self.failures += 1
@@ -62,17 +69,20 @@ class GroqProvider:
             )
         try:
             response = await self.client.post(
-                GROQ_ENDPOINT,
-                headers={"Authorization": f"Bearer {self.api_key}"},
+                self.endpoint,
+                follow_redirects=False,
+                headers={"Authorization": f"Bearer {self.api_key}"}
+                if self.api_key
+                else {},
                 json={
                     "model": self.model,
                     "messages": messages,
                     "tools": tools,
                     "tool_choice": "auto",
-                    "parallel_tool_calls": False,
-                    "max_completion_tokens": 800,
+                    **self.options(),
+                    **self.sampling,
                 },
-                timeout=20,
+                timeout=self.timeout,
             )
         except httpx.TimeoutException:
             self.record_failure()
@@ -136,3 +146,58 @@ class GroqProvider:
             ) from None
         self.failures = 0
         return turn
+
+
+class GroqProvider(OpenAICompatibleAdapter):
+    def __init__(self, client, api_key, model, **kwargs):
+        super().__init__(client, api_key, model, GROQ_ENDPOINT, **kwargs)
+
+    def options(self):
+        return {"parallel_tool_calls": False, "max_completion_tokens": self.max_tokens}
+
+
+def build_provider(client, config):
+    sampling = {
+        key: getattr(config, "llm_" + key)
+        for key in ("temperature", "top_p", "top_k")
+        if getattr(config, "llm_" + key) is not None
+    }
+    options = dict(
+        sampling=sampling,
+        max_tokens=config.llm_max_tokens,
+        timeout=config.llm_timeout_seconds,
+    )
+    if config.llm_provider == "groq":
+        if not config.groq_api_key:
+            return None
+        if "top_k" in sampling:
+            raise ValueError("LLM_TOP_K requires a compatible endpoint accepting top_k")
+        return GroqProvider(
+            client,
+            config.groq_api_key.get_secret_value(),
+            config.llm_model or config.groq_model,
+            **options,
+        )
+    if not config.llm_base_url or not config.llm_model:
+        raise ValueError("Set LLM_BASE_URL and LLM_MODEL")
+    url = httpx.URL(config.llm_base_url)
+    local = url.host in {"localhost", "127.0.0.1", "::1"}
+    key = config.llm_api_key.get_secret_value().strip() if config.llm_api_key else ""
+    if (
+        not url.host
+        or url.userinfo
+        or url.query
+        or url.fragment
+        or url.scheme not in ("http", "https")
+        or (not local and (url.scheme != "https" or not key))
+    ):
+        raise ValueError(
+            "Use a clean HTTPS endpoint with LLM_API_KEY, or loopback HTTP"
+        )
+    return OpenAICompatibleAdapter(
+        client,
+        key,
+        config.llm_model,
+        str(url).rstrip("/") + "/chat/completions",
+        **options,
+    )

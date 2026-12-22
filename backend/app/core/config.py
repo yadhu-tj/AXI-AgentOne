@@ -22,6 +22,15 @@ class Settings(BaseSettings):
     axi_voice_confirmation_enabled: bool = False
     sarvam_api_key: SecretStr | None = None
     axi_speech_calls_per_minute: int = Field(default=8, ge=1, le=60)
+    llm_provider: Literal["groq", "openai_compatible"] = "groq"
+    llm_base_url: str | None = None
+    llm_api_key: SecretStr | None = None
+    llm_model: str | None = Field(default=None, min_length=1)
+    llm_temperature: float | None = Field(default=None, ge=0, le=2)
+    llm_top_p: float | None = Field(default=None, gt=0, le=1)
+    llm_top_k: int | None = Field(default=None, gt=0)
+    llm_max_tokens: int = Field(default=800, ge=1, le=8192)
+    llm_timeout_seconds: float = Field(default=20, gt=0, le=45)
     groq_api_key: SecretStr | None = None
     groq_model: str = "openai/gpt-oss-20b"
     axi_local_turns_per_minute: int = Field(default=30, ge=1, le=300)

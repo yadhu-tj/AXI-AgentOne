@@ -8,6 +8,68 @@ Local changes on `phase-11.5-offline` in the attached worktree build on `066e7fb
 
 The server now requires a later choice when a provider tries to draft from a newly generated multi-person shortlist. An intervening lookup cannot erase that requirement. A bounded choice check covers examples such as “രണ്ടാമത്തെ ആളിന് കൊടുക്കൂ” and “Neelinu assign cheytho.” Ambiguous pronouns, unsupported phrases and mismatched handles request clarification in the tested cases. Confirmation remains independent. The scripted tests exercise the guard with supplied calls. Broader Malayalam and Manglish interpretation still requires the budgeted live evaluation. Review the local diff before publishing it.
 
+## Groq text pilot on d0fe8ae
+
+The user approved up to 12 requests on the configured free-tier key. Ran against the fictional Phase 11.5 fixtures in disposable PostgreSQL with voice disabled. Used 12 requests, including HTTP 429 on the final request. Stopped immediately. The first six requests returned three correct proposals, though the pilot harness incorrectly counted its offline setup as live fallback and skipped its database assertions. Corrected that counter and used the remaining six requests. English and Malayalam proposals then passed checks for one pending action, unchanged ownership and membership, and no assignment history. Manglish produced the intended draft on the first run and was rate-limited on the verification run. No proposals were confirmed.
+
+Q09 made no draft and passed the database checks, but its Malayalam reply asked whom to assign the task to after being told to avoid assigning it to Asha. Q08 searched for a person named Ashakku rather than evaluating Asha. It made no draft and failed the routing check. The shortlist was prepared offline for the selection probes, so these are targeted tests and do not score the full Phase 11.5 scripts. Fix and test the failed language behaviors before expanding live coverage. Seek a fresh budget for any further requests.
+
+## English-only Groq pilot on d0fe8ae
+
+The user deferred Malayalam and Manglish and approved a fresh 12-request free-tier budget. Used all 12, including HTTP 429 on the last request, then stopped. Voice was disabled and all records were fictional in disposable PostgreSQL. No English draft or confirmation was reached in this pilot.
+
+The casual briefing asked which employee to report on. A more specific organization-wide briefing selected the daily tool and rendered the correct examples, but AXI replaced the generated summary with its unverified-figures fallback. The ordinal follow-up found the correct unassigned task and leaked the T2 handle. The recommendation selected Asha with verified candidate evidence, but described the result as an assignment instruction. Groq rate-limited the explicit draft turn. Negation caused no write or draft call but asked whom to assign the task to. The hypothetical used named evaluation correctly and made no draft, but the figures fallback hid the answer.
+
+Keep the next iteration English-only. Start with offline regression coverage for casual daily briefing, boundary-safe negation wording, phrasing grounded in verified evidence, and hiding internal handles. Confirm and verify the board in a fresh approved live budget after the offline changes. Do not credit the incomplete chain as a pass.
+
+## English reply improvements after the Groq pilot
+
+Local changes on `phase-11.5-offline` build on `d0fe8ae`. Common general briefing requests and direct English assignment negation now have narrow local routes. The briefing reads current organization data and saves its display order. Negation leaves assignments unchanged and does not call the text provider. Native daily reports and single candidate evaluations can render their verified counts, eligibility and capacity directly. Model replies resolve internal handles to verified names or ask for clarification when a handle is unknown. The generic figures guard still applies to other generated replies.
+
+All 192 backend tests passed using Python 3.12 and disposable PostgreSQL, including six new regression cases. The scripted English chain covered briefing, ordinal follow-up, grounded recommendation, explicit draft and confirmation. It checked board ownership, assignment history and audit records. Ruff and Alembic checks passed. The temporary server stopped. No live calls or browser rerun. Voice stayed off.
+
+Use a fresh approved text budget for the next live evaluation. Track which turns were answered locally and compare model-dependent steps with identical prompts and data before changing the model. Score the action and evidence before conversational quality.
+
+## English Groq rerun after the reply improvements
+
+Tested the local reply improvements with GPT-OSS 20B on fictional data in disposable PostgreSQL. Groq returned HTTP 429 on request 9 of 12 and the run stopped. The eight completed responses reported 11,632 prompt tokens and 705 completion tokens. Voice stayed off. The local briefing and direct assignment negation used zero provider requests. The named hypothetical selected the right tools and returned a grounded fit assessment with 26 hours left and no draft.
+
+The first ordinal owner question identified the task but asked permission to look it up. A fresh chat with the same prompt used the read tool and accurately reported the task’s full title and unassigned state. On the retry, the recommendation turn called employee search and a report before the rate limit. The live draft, Confirm and board steps were not reached. No unexpected draft calls or assignment changes occurred. Offline coverage through confirmation remains in place.
+
+Keep the current model for development. For the next budgeted comparison, judge the same model-dependent English prompts on first-attempt tool selection, unnecessary clarification, verified facts and reply quality. Score rate limits separately from interpretation. Use identical fictional data and stop conditions on both models.
+
+## Matched English comparison of GPT-OSS 20B and 120B
+
+Used 10 Groq requests with fictional records in disposable PostgreSQL. Voice was off. No rate limit, draft call or assignment change. Both models received the same current AXI instructions, task evidence and English user prompts. Each took one ordinal ownership probe and two candidate recommendation probes. No rephrasing within a probe. The ownership context came from the local briefing. The recommendation context was seeded with the same verified owner lookup for both models.
+
+Both models used the correct first tool and target in two of three probes. Both found the second task. 20B answered the owner question in English and duplicated the task title. 120B answered in Malayalam and described the owner as null. Each model evaluated the correct task in one recommendation probe and asked for a candidate in the other. 120B asked in Malayalam. Both successful recommendations rendered the same verified explanation for Asha Menon and 26 hours remaining after the work. The model's raw text was not the displayed recommendation.
+
+Keep 20B for now. The sample did not show a first-tool reliability gain from 120B. The visible English response passed two of three probes for 20B and one of three for 120B. Test an English-only prompt and ensure the clear recommendation request reliably invokes candidate evaluation before comparing models again.
+
+## Direct English recommendations
+
+Clear recommendation questions about the focused task or a verified list position now use the existing candidate evaluation directly. They return the grounded ranked answer without a provider call. Missing, ambiguous or expired focus asks for the task. The evaluator checks current task state, and tied candidates stay unselected. A recommendation is read-only. A later draft and independent Confirm still apply.
+
+The full offline backend suite passed all 202 tests on disposable PostgreSQL. Ten added cases cover first-attempt requests, verified ordinals, expired and ambiguous focus, an ineligible task, and an unselected tie. The scripted briefing-to-board test now uses the direct recommendation path and verifies board, history and audit after Confirm. Ruff and the migration check passed. The existing tests for the model-driven path still exercise native tool execution with equivalent wording outside the local route. Voice was off. No live calls or model configuration changes.
+
+The next English release check is a complete live conversation through draft and Confirm using fictional data. Track the remaining model-dependent lookups, first-attempt decisions and time to verified board ownership. The local recommendation should consume no Groq quota.
+
+## English live workflow with direct recommendations
+
+The targeted GPT-OSS 20B pilot used eight of twelve requests and stopped after completing the chain. Voice was off. No rate limit or unexpected draft. The first ownership answer was in Malayalam despite a correct task lookup. The chain check initially stopped on reply quality. The retry recorded reply quality separately and required the verified task and owner before continuing. The same lookup again returned Malayalam, even though its tool and task were correct on the first attempt.
+
+The completed chain used three provider requests. Daily briefing and candidate evaluation ran locally. The recommendation selected Asha Menon with 26 hours projected remaining. The explicit request created one pending proposal, with ownership, membership and history unchanged. One Confirm assigned the fictional task to Asha. Verified the board, assignment history and audit in disposable PostgreSQL. The negative instruction ran locally, and the named hypothetical used live evaluation and returned verified suitability without drafting. The temporary server stopped after the run.
+
+Keep GPT-OSS 20B. The assignment workflow passed, and the English ownership reply still needs grounded wording. Address that reply using verified task and owner data before treating the English experience as ready.
+
+## English ownership replies and fixture coverage
+
+Clear questions about current ownership use the task and assignee lookup directly. AXI answers in English with the stored title and current owner, or says the task is unassigned. Title ambiguity asks for a task code. List positions still identify the displayed tasks after reorder, and current ownership questions consume no provider requests. Existing broader model routing and confirmation remain available.
+
+All 206 backend tests passed on disposable PostgreSQL. Ruff and the migration check passed. No live provider or browser run. Voice was disabled and GPT-OSS 20B remained configured. The offline briefing-to-board workflow now verifies that the owner reply bypasses the provider.
+
+The Phase 11.5 matrix and prior live pilots repeatedly use the Billing Platform data. Other backend suites already cover independent project, reporting and capacity records. Three new ownership variants use the separate pending-actions fixture with different names and titles, changed ownership after reorder, a duplicate title and lookup by code. This checks that ownership follows stored records and verified context. It does not measure how well the overall workflow handles unfamiliar phrasing. For the next generalization check, use unseen English prompts and new fictional projects with different candidate outcomes. Keep action accuracy, wording and interaction effort separate.
+
 ## Linux cloud handoff · 18 December 2026
 
 Use the Phase 11.4 checkpoint on `working` (parent `92d0f50`) or a branch containing it. Verify that `backend/scripts/cloud-test.sh` and `test_phase114_connected_workflows` exist. Earlier Windows paths below are historical. The ignored environments, database, credentials and installed Chrome are unnecessary.
