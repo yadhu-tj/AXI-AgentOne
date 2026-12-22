@@ -1565,3 +1565,32 @@ async def test_date_search_falls_back_to_verified_record(scene):
     )
     assert (await s.workflow())["focus_task_id"] == str(s.tasks[D])
     await s.effects()
+
+
+async def test_verified_operands_even_when_all_numbers_exist(scene):
+    await scene.focus()
+    reply = await scene.ask(
+        "How much room would Asha have after taking this?",
+        ("evaluate_candidates", dict(task_ref="T1", employee_query="Asha")),
+        "34 hours minus 4 leaves 26 hours.",
+    )
+    assert "30 hours free" in reply["content"] and "26 hours left" in reply["content"]
+    assert "34 hours" not in reply["content"]
+    await scene.effects()
+
+
+@pytest.mark.parametrize("early", [True, False])
+async def test_logged_hours_do_not_infer_work_from_estimates(scene, early):
+    args = dict(
+        kind="time", start="2026-12-07", end="2026-12-13", employee_query="Asha"
+    )
+    if early:
+        args["finish"] = "logged_en"
+    steps = [("get_report", args)]
+    if not early:
+        steps.append("4 hours logged.")
+    reply = await scene.ask("Report actual hours for Asha this week", *steps)
+    assert (
+        "No time entries" in reply["content"] and "0 hours logged" in reply["content"]
+    )
+    await scene.effects()

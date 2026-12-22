@@ -67,7 +67,11 @@ def candidate_summary(result: CandidateResult) -> str:
     title = f"“{result.task.title}”"
     if person := result.evaluated:
         if not person.reasons:
-            lead = f"{person.full_name} is a good fit for {title}."
+            return (
+                f"{person.full_name} has {hours(person.remaining_hours)} free that week "
+                f"and meets the assignment requirements. Allowing {hours(result.task.estimated_hours)} "
+                f"for {title} would mean {hours(person.projected_remaining_hours)} left."
+            )
         elif person.reasons == ["PROJECT_MEMBERSHIP_REQUIRED"]:
             lead = f"{person.full_name} could take {title} after joining the project."
         else:
@@ -84,6 +88,9 @@ def candidate_summary(result: CandidateResult) -> str:
         else ""
     )
     if not candidates:
+        if result.all_missing_skills:
+            skills = ", ".join(result.task.required_skills.values())
+            return f"No one available meets the skill requirements for {title}. Required skills: {skills}."
         return f"No one currently meets the assignment requirements for {title}.{note}"
     if not result.eligible:
         lead = f"Nobody on the project meets the requirements for {title}.{note}"
