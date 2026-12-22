@@ -407,7 +407,7 @@ async def prepare_proposal(
         await last_sequence(session, row.id),
         prompt,
         f"{operation} “{snapshot.task_title}” to {snapshot.employee_name}? "
-        f"They’d have {snapshot.projected_remaining_hours:g} hours left that week. Confirm to apply.",
+        f"They’d have {snapshot.projected_remaining_hours.normalize():f} hours left that week. Confirm to apply.",
         {"pending_action_id": str(action.id)},
         Display.tasks((task_id,), snapshot.project_id).candidates((employee_id,)),
     )

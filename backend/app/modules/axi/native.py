@@ -87,7 +87,7 @@ class Evaluation(PersonScope):
 
 
 class Report(Scope):
-    finish: Literal["briefing_en"] | None = None
+    finish: Literal["briefing_en", "logged_en"] | None = None
     kind: Literal["organization", "daily", "leave", "time"]
     date: Day | None = None
     start: Day | None = None
@@ -187,7 +187,10 @@ def validate(args):
     ):
         raise ValueError
     if isinstance(args, Report):
-        if args.finish and args.kind != "daily":
+        if args.finish and args.finish != {
+            "daily": "briefing_en",
+            "time": "logged_en",
+        }.get(args.kind):
             raise ValueError
         fields = args.model_fields_set - {"kind", "finish"}
         for kind in ("employee", "project"):
@@ -259,6 +262,7 @@ class NativeTurn:
         self.name_lookup = False
         self.ready = None
         self.date_match = None
+        self.calculations = []
         self.changed = False
         self.keep_context = True
         self.draft_blocked = False
@@ -284,6 +288,18 @@ class NativeTurn:
         return ids[index]
 
     def finish(self, text, used, evidence):
+        # A set of numbers cannot verify which operands were subtracted.
+        # Use the typed result for one calculation plus any entity lookups.
+        if len(self.calculations) == 1 and not self.draft_blocked:
+            operation, summary, empty = self.calculations[0]
+            if (
+                used
+                <= {"search_tasks", "search_employees", "search_projects", operation}
+                and operation in used
+                and (empty or quantities(text))
+                and not re.search(r"[\u0d00-\u0d7f]", text)
+            ):
+                return self.result(summary, used)
         # Remove only consecutive list markers. Keep every factual number.
         markers = list(re.finditer(r"(?m)^ *(\d+)[.)] +", text))
         if len(markers) > 1 and all(m[1] == str(i) for i, m in enumerate(markers, 1)):
@@ -435,8 +451,12 @@ class NativeTurn:
                     self.ready = (
                         f"{result['name']} is due {deadline}. Open tasks: "
                         f"{describe(risk.overdue, 'overdue')}, {late}, "
-                        f"{risk.unassigned.total} unassigned. "
-                        f"{risk.overloaded_owners.total} tasks have overloaded owners."
+                        f"{risk.unassigned.total} unassigned."
+                        + (
+                            f" Tasks with overloaded owners: {risk.overloaded_owners.total}."
+                            if risk.overloaded_owners.total
+                            else ""
+                        )
                     )
 
             self.display = Display(shown_project_ids=[project], project_id=project)
@@ -546,6 +566,7 @@ class NativeTurn:
             self.changed = True
             self.order = [r.full_name for r in rows]
             self.ready = candidate_summary(data)
+            self.calculations.append(("evaluate_candidates", self.ready, not rows))
             return result
         if isinstance(args, (Workload, Report)):
             if project and project != self.display.project_id:
@@ -558,7 +579,7 @@ class NativeTurn:
             def describe(name, capacity):
                 left = capacity.remaining_hours
                 status = "left" if left >= 0 else "over capacity"
-                return f"{name} — {hours(abs(left))} {status} for the week of {capacity.week_start}."
+                return f"{name} has {hours(abs(left))} {status} for the week of {capacity.week_start:%d %b}."
 
             if person:
                 report = await reports.workload_report(
@@ -634,11 +655,24 @@ class NativeTurn:
             return compact(
                 await reports.leave_report(actor, session, period, employee_id=person)
             )
-        return compact(
-            await reports.time_report(
-                actor, session, period, employee_id=person, project_id=project, limit=7
-            )
+        report = await reports.time_report(
+            actor, session, period, employee_id=person, project_id=project, limit=7
         )
+        who = self.labels.get(args.employee_ref, "The team")
+        scope = (
+            f" on {self.labels[args.project_ref]}"
+            if args.project_ref in self.labels
+            else ""
+        )
+        when = f"from {args.start:%d %b %Y} to {args.end:%d %b %Y}"
+        if report.log_count:
+            self.ready = f"{who} logged {hours(report.actual_hours)}{scope} {when}."
+        else:
+            self.ready = (
+                f"No time entries for {who}{scope} {when}. That’s 0 hours logged."
+            )
+        self.calculations.append(("get_report", self.ready, not report.log_count))
+        return compact(report)
 
     def matches(self, kind, total, rows):
         name_field = {"P": "name", "T": "title", "E": "full_name"}[kind]

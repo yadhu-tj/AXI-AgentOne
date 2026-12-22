@@ -162,6 +162,7 @@ class CandidateResult(BaseModel):
     conditional_count: int
     top_member_tie: bool
     exclusion_counts: dict[str, int]
+    all_missing_skills: bool = False
     capacity_gap: Candidate | None = None
 
 
@@ -210,6 +211,7 @@ async def evaluate_candidates(
     return CandidateResult(
         top_member_tie=tied,
         exclusion_counts=dict(exclusions),
+        all_missing_skills=bool(rows) and all(r.missing_skill_ids for r in rows),
         capacity_gap=next(
             (
                 r
