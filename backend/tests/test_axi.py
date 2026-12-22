@@ -292,6 +292,7 @@ async def test_phase114_connected_workflows(monkeypatch, interrupted):
         axi_enabled=True,
         axi_voice_enabled=False,
         axi_voice_confirmation_enabled=False,
+        llm_provider="groq",
         groq_api_key=None,
         sarvam_api_key=None,
         axi_turns_per_minute=4,
@@ -395,7 +396,7 @@ async def test_phase114_connected_workflows(monkeypatch, interrupted):
                     "Use the workforce screen to add employees.",
                 )
                 await ask(
-                    "What's pending today?",
+                    "Find the tasks scheduled for this date.",
                     (
                         "search_tasks",
                         dict(filters=dict(start=date, end=date, unassigned=True)),

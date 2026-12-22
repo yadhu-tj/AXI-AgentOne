@@ -98,6 +98,7 @@ async def pending_api(fake_speech):
         axi_enabled=True,
         axi_voice_enabled=False,
         axi_voice_confirmation_enabled=False,
+        llm_provider="groq",
         groq_api_key=None,
         sarvam_api_key=None,
     )

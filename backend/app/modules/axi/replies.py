@@ -31,7 +31,9 @@ def hours(amount: Decimal) -> str:
     return f"{value} {'hour' if amount == 1 else 'hours'}"
 
 
-def candidate_details(candidate: Candidate, result: CandidateResult) -> str:
+def candidate_details(
+    candidate: Candidate, result: CandidateResult, *, plural=False
+) -> str:
     missing = candidate.missing_skill_ids
     reasons = candidate.reasons
     details = []
@@ -49,6 +51,11 @@ def candidate_details(candidate: Candidate, result: CandidateResult) -> str:
         details.append(f"is {hours(abs(remaining))} short of the time needed that week")
     elif remaining >= 0:
         details.append(f"would have {hours(remaining)} left that week")
+    if plural:
+        verbs = {"is": "are", "meets": "meet", "needs": "need"}
+        details = [
+            verbs.get(d.split()[0], d.split()[0]) + d[d.index(" ") :] for d in details
+        ]
     return (
         ", ".join(details[:-1]) + " and " + details[-1]
         if len(details) > 1
@@ -67,20 +74,27 @@ def candidate_summary(result: CandidateResult) -> str:
             lead = (
                 f"{person.full_name} can’t take {title} under the current requirements."
             )
-        return f"{lead} {person.full_name} {candidate_details(person, result)}."
+        return f"{lead} They {candidate_details(person, result, plural=True)}."
 
     candidates = result.eligible + result.membership_required
+    gap = result.capacity_gap
+    note = (
+        f" {gap.full_name} has the skills but is {hours(abs(gap.projected_remaining_hours))} short."
+        if gap
+        else ""
+    )
     if not candidates:
-        return f"No one currently meets the assignment requirements for {title}."
+        return f"No one currently meets the assignment requirements for {title}.{note}"
     if not result.eligible:
-        lead = f"Nobody on the project meets the requirements for {title}. Here are the options if you can add someone."
+        lead = f"Nobody on the project meets the requirements for {title}.{note}"
     elif result.top_member_tie:
         lead = f"The top two candidates are tied for {title}."
     else:
         lead = f"I’d recommend {candidates[0].full_name} for {title}."
     if len(candidates) == 1:
         person = candidates[0]
-        return f"{lead} {person.full_name} {candidate_details(person, result)}."
+        subject = person.full_name if not result.eligible else "They"
+        return f"{lead} {subject} {candidate_details(person, result, plural=bool(result.eligible))}."
     options = "\n".join(
         f"{i}. {person.full_name} {candidate_details(person, result)}."
         for i, person in enumerate(candidates, 1)

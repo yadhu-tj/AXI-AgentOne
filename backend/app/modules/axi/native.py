@@ -41,6 +41,7 @@ class ProjectScope(Args):
 
 class Overview(ProjectScope):
     include_risks: bool = True
+    finish: Literal["overview_en", "deadline_en"] | None = None
 
 
 class Filters(Args):
@@ -112,7 +113,7 @@ TOOLS = {
     ),
     "search_tasks": (
         Tasks,
-        "Use task_ref alone for details, otherwise search by title tokens, code or filters. Dates filter due dates.",
+        "Use task_ref alone for details, otherwise search by title tokens, code or filters. For pending work use start/end due dates; date filters default to open tasks.",
     ),
     "search_employees": (Employees, "Find employees by name tokens or code."),
     "get_workload": (
@@ -125,7 +126,7 @@ TOOLS = {
     ),
     "get_report": (
         Report,
-        "Never weekly capacity. Daily deadlines (date, optional project), organization totals, leave/time (start,end, optional employee; project only for time).",
+        "Never weekly capacity. Broad briefing only (daily, date, optional project), organization totals, leave/time (start,end, optional employee; project only for time).",
     ),
     "prepare_assignment": (
         Assignment,
@@ -257,6 +258,7 @@ class NativeTurn:
         self.labels: dict[str, str] = {}
         self.name_lookup = False
         self.ready = None
+        self.date_match = None
         self.changed = False
         self.keep_context = True
         self.draft_blocked = False
@@ -282,9 +284,36 @@ class NativeTurn:
         return ids[index]
 
     def finish(self, text, used, evidence):
+        # Remove only consecutive list markers. Keep every factual number.
+        markers = list(re.finditer(r"(?m)^ *(\d+)[.)] +", text))
+        if len(markers) > 1 and all(m[1] == str(i) for i, m in enumerate(markers, 1)):
+            text = re.sub(r"(?m)^ *\d+[.)] +", "- ", text)
         if used and quantities(text) - quantities(
             json.dumps(evidence, ensure_ascii=False)
         ):
+            if (
+                self.date_match
+                and used == {"search_tasks"}
+                and len(evidence) == 1
+                and not self.draft_blocked
+            ):
+                return self.result(self.date_match, used)
+            if (
+                self.ready
+                and not self.draft_blocked
+                and len(evidence) == len(used)
+                and (
+                    (
+                        "get_project_overview" in used
+                        and used <= {"search_projects", "get_project_overview"}
+                    )
+                    or (
+                        "get_workload" in used
+                        and used <= {"search_employees", "get_workload"}
+                    )
+                )
+            ):
+                return self.result(self.ready, used)
             # A fabricated figure must never escape. Recover a single verified
             # evaluation only when it is the final and sole substantive read.
             if (
@@ -305,7 +334,11 @@ class NativeTurn:
             else:
                 text = "I couldn't verify which record that refers to. Could you give its name or code?"
 
-        if len(self.order) > 1:
+        if self.order and "get_project_overview" in used and "search_tasks" in used:
+            # The result order may be a broad intermediate lookup, not a displayed list.
+            self.display = Display.tasks([], self.display.project_id)
+            self.order = []
+        if len(self.order) > 1 and not all(name in text for name in self.order):
             text += "\n" + "\n".join(
                 f"{i}. {name}" for i, name in enumerate(self.order, 1)
             )
@@ -382,10 +415,30 @@ class NativeTurn:
             return self.matches("P", total, rows)
         if isinstance(args, Overview):
             result = compact(await reports.project_report(project, actor, session))
-            if args.include_risks:
-                result["risks"] = signals(
-                    await reads.get_project_risks(session, actor, project, self.today)
+            if args.include_risks or args.finish == "deadline_en":
+                risk = await reads.get_project_risks(
+                    session, actor, project, self.today
                 )
+                result["risks"] = signals(risk)
+
+                def describe(group, label):
+                    names = ", ".join(f"“{r.title}”" for r in group.examples[:3])
+                    return f"{group.total} {label}" + (f" ({names})" if names else "")
+
+                deadline = risk.project_deadline.strftime("%d %b %Y")
+                late = describe(risk.past_deadline, "past the project deadline")
+                if args.finish == "deadline_en":
+                    self.ready = (
+                        f"{result['name']} is due {deadline}. Open tasks: {late}."
+                    )
+                else:
+                    self.ready = (
+                        f"{result['name']} is due {deadline}. Open tasks: "
+                        f"{describe(risk.overdue, 'overdue')}, {late}, "
+                        f"{risk.unassigned.total} unassigned. "
+                        f"{risk.overloaded_owners.total} tasks have overloaded owners."
+                    )
+
             self.display = Display(shown_project_ids=[project], project_id=project)
             self.changed = True
             self.order = []
@@ -422,6 +475,7 @@ class NativeTurn:
                     project_id=project,
                     employee_id=self.resolve(f.employee_ref),
                     overdue_before=self.today if f.overdue else None,
+                    open_only=bool((f.start or f.end) and not f.status),
                     **f.model_dump(exclude={"employee_ref", "overdue"}),
                 )
                 self.task_search = [row.id for row in rows]
@@ -445,6 +499,13 @@ class NativeTurn:
                 [result] if task else result["matches"], rows, strict=True
             ):
                 item["owner"] = owners.get(row.assigned_employee_id)
+            if not task and total == 1 and (f.start or f.end):
+                only = rows[0]
+                owner = owners.get(only.assigned_employee_id)
+                assignment = f"{owner} owns it." if owner else "It’s unassigned."
+                self.date_match = (
+                    f"“{only.title}” is due {only.due_date:%A, %d %b %Y}. {assignment}"
+                )
             self.display = Display.tasks([r.id for r in rows], project)
             self.changed = True
             self.order = [r.title for r in rows]
@@ -459,7 +520,12 @@ class NativeTurn:
             result = compact(
                 data.model_dump(
                     mode="json",
-                    exclude={"eligible", "membership_required", "evaluated"},
+                    exclude={
+                        "eligible",
+                        "membership_required",
+                        "evaluated",
+                        "capacity_gap",
+                    },
                 )
             )
             skills = data.task.required_skills

@@ -97,11 +97,14 @@ async def search_tasks(
     start: date | None = None,
     end: date | None = None,
     overdue_before: date | None = None,
+    open_only: bool = False,
 ):
     enforce_role(actor, "ADMIN")
     if (employee_id and unassigned) or (start and end and start > end):
         raise AppError(422, "INVALID_TASK_FILTER", "Choose compatible task filters.")
     statement = select(Task).order_by(Task.due_date, Task.task_code)
+    if open_only:
+        statement = statement.where(Task.status.not_in(TERMINAL_TASKS))
     if query is not None:
         statement = statement.where(match_reference(Task.title, Task.task_code, query))
     for field, value in (
@@ -159,6 +162,7 @@ class CandidateResult(BaseModel):
     conditional_count: int
     top_member_tie: bool
     exclusion_counts: dict[str, int]
+    capacity_gap: Candidate | None = None
 
 
 async def evaluate_candidates(
@@ -206,6 +210,16 @@ async def evaluate_candidates(
     return CandidateResult(
         top_member_tie=tied,
         exclusion_counts=dict(exclusions),
+        capacity_gap=next(
+            (
+                r
+                for r in rows
+                if r.project_member and r.reasons == ["INSUFFICIENT_CAPACITY"]
+            ),
+            None,
+        )
+        if not eligible and not employee_id
+        else None,
         task=task,
         eligible=eligible[:3],
         membership_required=conditional[: max(0, 3 - len(eligible))],

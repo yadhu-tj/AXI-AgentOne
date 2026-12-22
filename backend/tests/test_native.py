@@ -72,3 +72,11 @@ def test_model_prose_still_replaces_verified_task_handle():
     turn.bind("T", uuid4(), "Publish delivery notes")
     result = turn.finish("Task `T1` is unassigned.", {"search_tasks"}, [])
     assert result.answer == "“Publish delivery notes” is unassigned."
+
+
+def test_list_numbers_are_not_quantities():
+    state = NativeTurn(Display(), date.today())
+    result = state.finish("1. Alpha\n2. Beta", {"search_tasks"}, [{}])
+    assert "Alpha" in result.answer and "Beta" in result.answer
+    result = state.finish("1. Alpha\n2. Beta has 99 hours", {"search_tasks"}, [{}])
+    assert "verify" in result.answer
